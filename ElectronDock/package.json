@@ -116,14 +116,6 @@
         "libxtst6",
         "libnss3"
       ]
-    },
-    "protocols": [
-      {
-        "name": "CalendarDock Auth",
-        "schemes": [
-          "calendardock"
-        ]
-      }
-    ]
+    }
   }
 }

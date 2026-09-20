@@ -3,7 +3,7 @@ import { resolve as resolvePath } from 'path'
 import { existsSync } from 'fs'
 import { homedir } from 'os'
 
-import { app, BrowserWindow, protocol, powerSaveBlocker, session } from 'electron'
+import { app, BrowserWindow, Menu, protocol, powerSaveBlocker, session } from 'electron'
 
 // Load credentials from the first .env that exists. In dev this is the
 // project root; on the kiosk it's a stable user-config path that survives
@@ -21,7 +21,7 @@ for (const path of envCandidates) {
     break
   }
 }
-import { createWindow } from './window'
+import { createWindow, isAppUrl } from './window'
 import { registerIpcHandlers } from './ipc'
 import { authService } from './services/auth.service'
 import { photosService } from './services/photos.service'
@@ -81,18 +81,23 @@ if (!gotLock) {
     powerSaveBlocker.start('prevent-display-sleep')
     powerSaveBlocker.start('prevent-app-suspension')
 
-    // Auto-grant camera/microphone permission requests from the renderer.
+    // Auto-grant camera/microphone permission requests from our own renderer.
     // Without this, navigator.mediaDevices.getUserMedia() returns a black
-    // stream (the Camera Wake calibration's "camera is black" symptom).
-    // We're a packaged kiosk app — the renderer is our own bundle, not a
-    // remote site, so there's nothing untrusted to gate.
+    // stream (the Camera Wake calibration's "camera is black" symptom). The
+    // grant is scoped to the app's own document so any other page that somehow
+    // ends up loaded gets the normal deny.
     const grantedPermissions = new Set(['media', 'mediaKeySystem', 'display-capture'])
-    session.defaultSession.setPermissionRequestHandler((_wc, permission, callback) => {
-      callback(grantedPermissions.has(permission))
+    session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+      const requester = details?.requestingUrl || wc?.getURL()
+      callback(grantedPermissions.has(permission) && isAppUrl(requester))
     })
-    session.defaultSession.setPermissionCheckHandler((_wc, permission) => {
-      return grantedPermissions.has(permission)
+    session.defaultSession.setPermissionCheckHandler((_wc, permission, requestingOrigin) => {
+      return grantedPermissions.has(permission) && isAppUrl(requestingOrigin, true)
     })
+
+    // On the kiosk there's no menu bar to use, but Electron's default menu
+    // still binds accelerators for DevTools, reload and zoom. Drop it.
+    if (!is.dev) Menu.setApplicationMenu(null)
 
     const win = createWindow()
 
