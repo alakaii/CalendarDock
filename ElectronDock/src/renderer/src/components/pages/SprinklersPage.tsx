@@ -206,7 +206,7 @@ function ScheduleRow({ schedule, deviceId }: { schedule: RachioSchedule; deviceI
 }
 
 function SchedulesList({ deviceId }: { deviceId: string }) {
-  const rachioApiKey = useSettingsStore((s) => s.rachioApiKey)
+  const rachioApiKey = useSettingsStore((s) => s.configured.rachioApiKey)
   const { data: schedules = [], isLoading } = useQuery<RachioSchedule[]>({
     queryKey: ['rachio-schedules', deviceId],
     queryFn: () => window.api.rachio.getSchedules(deviceId),
@@ -252,7 +252,7 @@ function chunkZones<T>(items: T[], cols: number): T[][] {
 }
 
 export default function SprinklersPage() {
-  const rachioApiKey = useSettingsStore((s) => s.rachioApiKey)
+  const rachioApiKey = useSettingsStore((s) => s.configured.rachioApiKey)
   const qc = useQueryClient()
 
   const { data: devices = [], isLoading, error, refetch } = useQuery<RachioDevice[]>({

@@ -58,7 +58,22 @@ export interface CalendarPreference {
 export interface WeatherConfig {
   location: string
   units: 'imperial' | 'metric'
+  /** Masked in the renderer copy ('••••••••' when one is saved, '' when not). */
   apiKey: string
+}
+
+/**
+ * Which credentials the main process has stored. The values themselves never
+ * cross into the renderer, so forms use these flags to show "saved" state and
+ * to start their password inputs empty.
+ */
+export interface ConfiguredSecrets {
+  rachioApiKey:           boolean
+  rinnaiPassword:         boolean
+  teslaFleetClientSecret: boolean
+  wyzeBridgePassword:     boolean
+  wyzeBridgeApiKey:       boolean
+  weatherApiKey:          boolean
 }
 
 // ---- Calendar view settings ----
@@ -426,8 +441,16 @@ export type MealPlan = Record<string, string>
 
 // ---- Settings ----
 
+/**
+ * The settings the renderer receives from `settings:get-all`. Credentials are
+ * deliberately absent: they stay in the main process and are reported here only
+ * through `configured`. Adding a secret field to this interface would hand it
+ * to the renderer, so new secrets belong in SECRET_KEYS in settings.service.ts.
+ */
 export interface AppSettings {
   accounts: GoogleAccount[]
+  /** Which stored credentials are present. */
+  configured: ConfiguredSecrets
   calendarPreferences: Record<string, CalendarPreference>
   calendarOrder: string[]
   weather: WeatherConfig
@@ -476,16 +499,14 @@ export interface AppSettings {
   listsFilter:      ListsFilter
   listsSelectedIds: string[]  // "<accountId>::<taskListId>"
   cameras:          WyzeCamera[]
-  rachioApiKey:     string
   rinnaiEmail:      string
-  rinnaiPassword:   string
   // Tesla Powerwall — Fleet API (cloud). Local-gateway path was retired
   // (PW3 firmware locks /tedapi/ to the Powerwall's own SSID, and the
   // legacy /api/login/Basic credential convention failed on this install).
   // Client id/secret come from .env via credentials-bootstrap; the refresh
-  // token (encrypted) is set after the in-app OAuth flow.
+  // token (encrypted) is set after the in-app OAuth flow. Only the client id
+  // is part of this object — the secret stays in the main process.
   teslaFleetClientId:     string
-  teslaFleetClientSecret: string
   teslaFleetRegion:       'na' | 'eu'
   /** Discovered & cached from /products on first call after auth. */
   teslaEnergySiteId: string
@@ -549,12 +570,11 @@ export interface AppSettings {
   passiveBacklightOffMinutes: number   // minutes the room must be empty (in standby) before backlight off, default 15
   motionSustainSeconds:       number   // seconds of sustained motion to switch to active, default 6
   activeHoldMinutes:          number   // minutes of no sustained motion before returning to passive, default 20
-  // Wyze Bridge
+  // Wyze Bridge (password + API key stay in the main process)
   wyzeBridgeEmail:    string
-  wyzeBridgePassword: string
+  /** host or host:port of the bridge's RTSP endpoint, e.g. 'localhost:8554'. */
   wyzeBridgeHost:     string
   wyzeBridgeApiId:    string
-  wyzeBridgeApiKey:   string
   // Ring (refresh token stored encrypted in main process — not in this object)
   ringAccountEmail:        string
   /** How often (seconds) to refresh each Ring snapshot. Min 5. */
@@ -619,7 +639,8 @@ export interface CalendarDockAPI {
     setMealsFontSize: (size: number) => Promise<void>
     setWeatherLocation: (location: string) => Promise<void>
     setWeatherUnits: (units: 'imperial' | 'metric') => Promise<void>
-    setWeatherApiKey: (apiKey: string) => Promise<void>
+    /** Empty apiKey keeps the saved one; pass clear = true to erase it. */
+    setWeatherApiKey: (apiKey: string, clear?: boolean) => Promise<void>
     setTimezone: (tz: string) => Promise<void>
     setAdditionalTimezones: (zones: string[]) => Promise<void>
     setStandbyTimeout: (minutes: number) => Promise<void>
@@ -647,8 +668,10 @@ export interface CalendarDockAPI {
     setListsFilter:      (filter: ListsFilter) => Promise<void>
     setListsSelectedIds: (ids: string[]) => Promise<void>
     setCameras:          (cameras: WyzeCamera[]) => Promise<void>
-    setRachioApiKey:     (key: string) => Promise<void>
-    setRinnaiCredentials:(email: string, password: string) => Promise<void>
+    /** Empty key keeps the saved one; pass clear = true to erase it. */
+    setRachioApiKey:     (key: string, clear?: boolean) => Promise<void>
+    /** Empty password keeps the saved one; pass clear = true to erase both. */
+    setRinnaiCredentials:(email: string, password: string, clear?: boolean) => Promise<void>
     setMealsGoogleTaskList:  (accountId: string, taskListId: string) => Promise<void>
     setFridgeGoogleTaskList: (accountId: string, taskListId: string) => Promise<void>
     setCameraWakeEnabled:    (enabled: boolean) => Promise<void>
@@ -657,7 +680,8 @@ export interface CalendarDockAPI {
     setCameraWakeThreshold:  (threshold: number) => Promise<void>
     setPassiveDaySettings:   (backlightOffMinutes: number) => Promise<void>
     setActiveDaySettings:    (sustainSeconds: number, holdMinutes: number) => Promise<void>
-    setWyzeBridgeConfig: (email: string, password: string, host: string, apiId: string, apiKey: string) => Promise<void>
+    /** Empty password / apiKey keep the saved ones; clear = true resets all fields. */
+    setWyzeBridgeConfig: (email: string, password: string, host: string, apiId: string, apiKey: string, clear?: boolean) => Promise<void>
     setRingSnapshotInterval: (seconds: number) => Promise<void>
     setIcloudAlbumUrls: (urls: string[]) => Promise<void>
     setIcloudPhotosEnabled: (enabled: boolean) => Promise<void>

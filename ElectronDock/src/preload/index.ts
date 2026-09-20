@@ -29,8 +29,8 @@ const api: CalendarDockAPI = {
       ipcRenderer.invoke('settings:set-weather-location', { location }),
     setWeatherUnits: (units) =>
       ipcRenderer.invoke('settings:set-weather-units', { units }),
-    setWeatherApiKey: (apiKey) =>
-      ipcRenderer.invoke('settings:set-weather-api-key', { apiKey }),
+    setWeatherApiKey: (apiKey, clear) =>
+      ipcRenderer.invoke('settings:set-weather-api-key', { apiKey, clear }),
     setTimezone: (tz) =>
       ipcRenderer.invoke('settings:set-timezone', { tz }),
     setAdditionalTimezones: (zones) =>
@@ -84,10 +84,10 @@ const api: CalendarDockAPI = {
       ipcRenderer.invoke('settings:set-lists-selected-ids', { ids }),
     setCameras: (cameras) =>
       ipcRenderer.invoke('settings:set-cameras', { cameras }),
-    setRachioApiKey: (key) =>
-      ipcRenderer.invoke('settings:set-rachio-api-key', { key }),
-    setRinnaiCredentials: (email, password) =>
-      ipcRenderer.invoke('settings:set-rinnai-credentials', { email, password }),
+    setRachioApiKey: (key, clear) =>
+      ipcRenderer.invoke('settings:set-rachio-api-key', { key, clear }),
+    setRinnaiCredentials: (email, password, clear) =>
+      ipcRenderer.invoke('settings:set-rinnai-credentials', { email, password, clear }),
 setMealsGoogleTaskList: (accountId, taskListId) =>
       ipcRenderer.invoke('settings:set-meals-google-task-list', { accountId, taskListId }),
     setCameraWakeEnabled: (enabled) =>
@@ -108,8 +108,8 @@ setMealsGoogleTaskList: (accountId, taskListId) =>
       ipcRenderer.invoke('settings:set-meals-font-size', { size }),
     setFridgeGoogleTaskList: (accountId, taskListId) =>
       ipcRenderer.invoke('settings:set-fridge-google-task-list', { accountId, taskListId }),
-    setWyzeBridgeConfig: (email, password, host, apiId, apiKey) =>
-      ipcRenderer.invoke('settings:set-wyze-bridge-config', { email, password, host, apiId, apiKey }),
+    setWyzeBridgeConfig: (email, password, host, apiId, apiKey, clear) =>
+      ipcRenderer.invoke('settings:set-wyze-bridge-config', { email, password, host, apiId, apiKey, clear }),
     setRingSnapshotInterval: (seconds) =>
       ipcRenderer.invoke('settings:set-ring-snapshot-interval', { seconds }),
     setIcloudAlbumUrls: (urls) =>

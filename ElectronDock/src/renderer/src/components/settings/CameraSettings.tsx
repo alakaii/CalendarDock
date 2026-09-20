@@ -3,7 +3,7 @@ import { useSettingsStore } from '../../store/settings.slice'
 import type { WyzeCamera, BridgeStatus } from '../../../../preload/types'
 
 function genId() {
-  return Math.random().toString(36).slice(2, 10)
+  return crypto.randomUUID()
 }
 
 function slugify(name: string) {
@@ -28,20 +28,23 @@ export default function CameraSettings() {
   const cameras    = useSettingsStore((s) => s.cameras)
   const setCameras = useSettingsStore((s) => s.setCameras)
 
-  // Persisted bridge config
-  const storeEmail    = useSettingsStore((s) => s.wyzeBridgeEmail)
-  const storePassword = useSettingsStore((s) => s.wyzeBridgePassword)
-  const storeHost     = useSettingsStore((s) => s.wyzeBridgeHost)
-  const storeApiId    = useSettingsStore((s) => s.wyzeBridgeApiId)
-  const storeApiKey   = useSettingsStore((s) => s.wyzeBridgeApiKey)
-  const setWyzeBridgeConfig = useSettingsStore((s) => s.setWyzeBridgeConfig)
+  // Persisted bridge config. The password and API key stay in the main
+  // process — only whether each one is saved crosses into the renderer.
+  const storeEmail      = useSettingsStore((s) => s.wyzeBridgeEmail)
+  const storeHost       = useSettingsStore((s) => s.wyzeBridgeHost)
+  const storeApiId      = useSettingsStore((s) => s.wyzeBridgeApiId)
+  const passwordSaved   = useSettingsStore((s) => s.configured.wyzeBridgePassword)
+  const apiKeySaved     = useSettingsStore((s) => s.configured.wyzeBridgeApiKey)
+  const setWyzeBridgeConfig   = useSettingsStore((s) => s.setWyzeBridgeConfig)
+  const clearWyzeBridgeConfig = useSettingsStore((s) => s.clearWyzeBridgeConfig)
 
-  // Local draft state for credentials form
+  // Local draft state for credentials form. The two secret inputs start empty;
+  // leaving one blank keeps whatever is already saved.
   const [draftEmail,    setDraftEmail]    = useState(storeEmail)
-  const [draftPassword, setDraftPassword] = useState(storePassword)
+  const [draftPassword, setDraftPassword] = useState('')
   const [draftHost,     setDraftHost]     = useState(storeHost)
   const [draftApiId,    setDraftApiId]    = useState(storeApiId)
-  const [draftApiKey,   setDraftApiKey]   = useState(storeApiKey)
+  const [draftApiKey,   setDraftApiKey]   = useState('')
   const [credsSaved,    setCredsSaved]    = useState(false)
 
   const [bridgeStatus,  setBridgeStatus]  = useState<BridgeStatus | null>(null)
@@ -63,8 +66,21 @@ export default function CameraSettings() {
 
   const handleSaveCreds = () => {
     setWyzeBridgeConfig(draftEmail, draftPassword, draftHost, draftApiId, draftApiKey)
+    setDraftPassword('')
+    setDraftApiKey('')
     setCredsSaved(true)
     setTimeout(() => setCredsSaved(false), 2000)
+  }
+
+  const handleClearCreds = () => {
+    if (!confirm('Clear the saved Wyze credentials? The bridge will not start until you enter them again.')) return
+    clearWyzeBridgeConfig()
+    setDraftEmail('')
+    setDraftPassword('')
+    setDraftHost('localhost:8554')
+    setDraftApiId('')
+    setDraftApiKey('')
+    setCredsSaved(false)
   }
 
   const handleStart = async () => {
@@ -152,12 +168,15 @@ export default function CameraSettings() {
   }
   const cardStyle = { background: 'var(--card-bg)', border: '1px solid var(--card-border)' }
 
+  // A blank secret input means "keep the saved one", so it is not a change.
   const credentialsChanged =
-    draftEmail    !== storeEmail    ||
-    draftPassword !== storePassword ||
-    draftHost     !== storeHost     ||
-    draftApiId    !== storeApiId    ||
-    draftApiKey   !== storeApiKey
+    draftEmail !== storeEmail ||
+    draftHost  !== storeHost  ||
+    draftApiId !== storeApiId ||
+    !!draftPassword           ||
+    !!draftApiKey
+
+  const anyCredentialSaved = !!storeEmail || !!storeApiId || passwordSaved || apiKeySaved
 
   return (
     <div className="space-y-6 max-w-xl">
@@ -221,7 +240,7 @@ export default function CameraSettings() {
             type="password"
             value={draftPassword}
             onChange={(e) => setDraftPassword(e.target.value)}
-            placeholder="Wyze password"
+            placeholder={passwordSaved ? 'Saved. Enter a new value to replace it' : 'Wyze password'}
             className="w-full px-4 py-2.5 rounded-xl text-sm outline-none min-h-[44px]"
             style={inputStyle}
           />
@@ -237,7 +256,7 @@ export default function CameraSettings() {
             type="password"
             value={draftApiKey}
             onChange={(e) => setDraftApiKey(e.target.value)}
-            placeholder="Wyze API Key"
+            placeholder={apiKeySaved ? 'Saved. Enter a new value to replace it' : 'Wyze API Key'}
             className="w-full px-4 py-2.5 rounded-xl text-sm outline-none font-mono min-h-[44px]"
             style={inputStyle}
           />
@@ -258,7 +277,23 @@ export default function CameraSettings() {
             >
               {credsSaved ? '✓ Saved' : 'Save'}
             </button>
+            {anyCredentialSaved && (
+              <button
+                onClick={handleClearCreds}
+                className="px-4 py-2.5 rounded-xl font-semibold text-sm min-h-[44px]"
+                style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: '#ef4444' }}
+              >
+                Remove
+              </button>
+            )}
           </div>
+          {(passwordSaved || apiKeySaved) && (
+            <p className="text-xs" style={{ color: '#22c55e' }}>
+              {passwordSaved && apiKeySaved
+                ? 'Password and API key are saved.'
+                : passwordSaved ? 'Password is saved.' : 'API key is saved.'}
+            </p>
+          )}
           {credentialsChanged && (
             <p className="text-xs" style={{ color: '#f59e0b' }}>
               Unsaved changes — save, remove the container, then start it again to apply.
@@ -270,7 +305,7 @@ export default function CameraSettings() {
         <div className="flex gap-2 flex-wrap">
           <button
             onClick={handleStart}
-            disabled={bridgeBusy || bridgeStatus === 'running' || bridgeStatus === 'docker-unavailable' || !storeEmail || !storePassword}
+            disabled={bridgeBusy || bridgeStatus === 'running' || bridgeStatus === 'docker-unavailable' || !storeEmail || !passwordSaved}
             className="px-4 py-2 rounded-xl font-semibold text-sm transition-opacity disabled:opacity-30 min-h-[44px]"
             style={{ background: '#22c55e', color: '#fff' }}
           >

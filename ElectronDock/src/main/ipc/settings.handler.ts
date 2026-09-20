@@ -1,22 +1,58 @@
 import { ipcMain, dialog, app, BrowserWindow } from 'electron'
+import path from 'path'
 import { settingsService } from '../services/settings.service'
 import { photosService } from '../services/photos.service'
 import { icloudService } from '../services/icloud.service'
 import type { ThemeMode, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, ArtMode, ArtScaleMode, SlideshowArea } from '../../preload/types'
 
-export function registerSettingsHandlers(win: BrowserWindow): void {
-  ipcMain.handle('settings:get-all', async () => {
-    const settings = settingsService.getAll()
-    // Strip sensitive fields before sending to renderer
-    return {
-      ...settings,
-      accounts: settings.accounts.map(({ encryptedRefreshToken: _, ...rest }) => rest),
-      weather: {
-        ...settings.weather,
-        apiKey: settings.weather.apiKey ? '••••••••' : '' // Mask API key
-      }
+/** Camera ids end up as a path segment on the local stream server. */
+const CAMERA_ID_RE  = /^[A-Za-z0-9_-]{1,64}$/
+/** Camera stream URLs are handed to ffmpeg, so only RTSP is accepted. */
+const RTSP_URL_RE   = /^rtsps?:\/\//i
+/** Bridge address: a hostname or IP, optionally with a port. */
+const BRIDGE_HOST_RE = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/
+
+const MAX_CAMERAS         = 32
+const MAX_CAMERA_NAME_LEN = 100
+const MAX_RTSP_URL_LEN    = 2048
+
+/**
+ * Rebuild the camera list from the renderer payload, keeping only the fields
+ * of WyzeCamera and only values the downstream consumers (ffmpeg, the stream
+ * server's URL paths) can handle. Throws on anything that does not fit.
+ */
+function parseCameras(input: unknown): WyzeCamera[] {
+  if (!Array.isArray(input)) throw new Error('Cameras must be an array')
+  if (input.length > MAX_CAMERAS) throw new Error(`At most ${MAX_CAMERAS} cameras can be saved`)
+
+  return input.map((entry, i) => {
+    const camera  = (entry ?? {}) as Partial<WyzeCamera>
+    const id      = camera.id
+    const name    = camera.name
+    const rtspUrl = camera.rtspUrl
+    const at      = `Camera ${i + 1}`
+
+    if (typeof id !== 'string' || !CAMERA_ID_RE.test(id)) {
+      throw new Error(`${at} has an invalid id`)
     }
+    if (typeof name !== 'string' || !name.trim() || name.length > MAX_CAMERA_NAME_LEN) {
+      throw new Error(`${at} has an invalid name`)
+    }
+    if (typeof rtspUrl !== 'string' || rtspUrl.length > MAX_RTSP_URL_LEN || !RTSP_URL_RE.test(rtspUrl)) {
+      throw new Error(`${at} needs an rtsp:// or rtsps:// stream URL`)
+    }
+    // Only the known fields are persisted; anything else the renderer sent is dropped.
+    return { id, name, rtspUrl }
   })
+}
+
+export function registerSettingsHandlers(win: BrowserWindow): void {
+  // The last folder the user actually picked in the OS dialog. The photo folder
+  // becomes the file watcher's root and the base directory the cdphoto:
+  // protocol serves from, so it may only be set to a folder chosen that way.
+  let lastBrowsedFolder: string | null = null
+
+  ipcMain.handle('settings:get-all', async () => settingsService.getRendererSettings())
 
   ipcMain.handle(
     'settings:set-calendar-visible',
@@ -48,8 +84,8 @@ export function registerSettingsHandlers(win: BrowserWindow): void {
 
   ipcMain.handle(
     'settings:set-weather-api-key',
-    async (_event, { apiKey }: { apiKey: string }) => {
-      settingsService.setWeatherApiKey(apiKey)
+    async (_event, { apiKey, clear }: { apiKey: string; clear?: boolean }) => {
+      settingsService.setWeatherApiKey(apiKey, !!clear)
     }
   )
 
@@ -86,14 +122,34 @@ export function registerSettingsHandlers(win: BrowserWindow): void {
       properties: ['openDirectory'],
       title: 'Select Photo Folder'
     })
-    return result.canceled ? null : result.filePaths[0]
+    if (result.canceled) return null
+    lastBrowsedFolder = path.resolve(result.filePaths[0])
+    return lastBrowsedFolder
   })
 
   ipcMain.handle(
     'settings:set-photo-folder',
     async (_event, { folderPath }: { folderPath: string }) => {
-      settingsService.setPhotoFolder(folderPath)
-      photosService.restartWatcher(folderPath, win)
+      if (typeof folderPath !== 'string' || !folderPath) {
+        throw new Error('Photo folder must be a path')
+      }
+      if (!path.isAbsolute(folderPath)) {
+        throw new Error('Photo folder must be an absolute path')
+      }
+      const resolved = path.resolve(folderPath)
+      if (path.parse(resolved).root === resolved) {
+        throw new Error('Photo folder cannot be a filesystem root')
+      }
+      // Either the folder the user just picked in the dialog, or the one that
+      // is already configured (re-applying it restarts the watcher, which is
+      // what switching the photo source back to the local folder needs).
+      const stored  = settingsService.get('photoFolderPath')
+      const current = stored ? path.resolve(stored) : null
+      if (resolved !== lastBrowsedFolder && resolved !== current) {
+        throw new Error('Photo folder must be chosen with the folder picker')
+      }
+      settingsService.setPhotoFolder(resolved)
+      photosService.restartWatcher(resolved, win)
     }
   )
 
@@ -247,22 +303,22 @@ export function registerSettingsHandlers(win: BrowserWindow): void {
 
   ipcMain.handle(
     'settings:set-cameras',
-    async (_event, { cameras }: { cameras: WyzeCamera[] }) => {
-      settingsService.setCameras(cameras)
+    async (_event, { cameras }: { cameras: unknown }) => {
+      settingsService.setCameras(parseCameras(cameras))
     }
   )
 
   ipcMain.handle(
     'settings:set-rachio-api-key',
-    async (_event, { key }: { key: string }) => {
-      settingsService.setRachioApiKey(key)
+    async (_event, { key, clear }: { key: string; clear?: boolean }) => {
+      settingsService.setRachioApiKey(key, !!clear)
     }
   )
 
   ipcMain.handle(
     'settings:set-rinnai-credentials',
-    async (_event, { email, password }: { email: string; password: string }) => {
-      settingsService.setRinnaiCredentials(email, password)
+    async (_event, { email, password, clear }: { email: string; password: string; clear?: boolean }) => {
+      settingsService.setRinnaiCredentials(email, password, !!clear)
     }
   )
 
@@ -338,8 +394,13 @@ ipcMain.handle(
 
   ipcMain.handle(
     'settings:set-wyze-bridge-config',
-    async (_event, { email, password, host, apiId, apiKey }: { email: string; password: string; host: string; apiId: string; apiKey: string }) => {
-      settingsService.setWyzeBridgeConfig(email, password, host, apiId, apiKey)
+    async (_event, { email, password, host, apiId, apiKey, clear }: { email: string; password: string; host: string; apiId: string; apiKey: string; clear?: boolean }) => {
+      // The host is pasted into the rtsp:// URLs the camera list is built from,
+      // so keep it to a bare hostname or IP with an optional port.
+      if (!clear && (typeof host !== 'string' || !BRIDGE_HOST_RE.test(host))) {
+        throw new Error('Bridge host must be a hostname or IP, optionally with a port (e.g. localhost:8554)')
+      }
+      settingsService.setWyzeBridgeConfig(email, password, host, apiId, apiKey, !!clear)
     }
   )
 

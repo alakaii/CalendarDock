@@ -36,6 +36,14 @@ const mock: CalendarDockAPI = {
   settings: {
     getAll: async () => ({
       accounts: [],
+      configured: {
+        rachioApiKey:           false,
+        rinnaiPassword:         false,
+        teslaFleetClientSecret: false,
+        wyzeBridgePassword:     false,
+        wyzeBridgeApiKey:       false,
+        weatherApiKey:          false,
+      },
       calendarPreferences: {},
       weather: { location: 'New York', units: 'imperial', apiKey: '' },
       photoFolderPath: '',

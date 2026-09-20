@@ -133,10 +133,11 @@ function GoogleSection() {
 // ── Weather API Key ────────────────────────────────────────────────────────────
 
 function WeatherApiSection() {
-  const weather      = useSettingsStore((s) => s.weather)
+  // The key stays in the main process — only "is one saved" crosses.
+  const keySaved     = useSettingsStore((s) => s.configured.weatherApiKey)
   const loadSettings = useSettingsStore((s) => s.loadFromMain)
 
-  const [changingKey, setChangingKey] = useState(!weather.apiKey)
+  const [changingKey, setChangingKey] = useState(!keySaved)
   const [apiKey, setApiKey]           = useState('')
   const [saved, setSaved]             = useState(false)
 
@@ -150,6 +151,13 @@ function WeatherApiSection() {
     setTimeout(() => setSaved(false), 2500)
   }
 
+  const handleRemove = async () => {
+    await window.api.settings.setWeatherApiKey('', true)
+    setApiKey('')
+    setChangingKey(true)
+    await loadSettings()
+  }
+
   return (
     <div className="space-y-4">
       <SectionHeader
@@ -158,12 +166,17 @@ function WeatherApiSection() {
         description="OpenWeatherMap API key for current conditions and forecast."
       />
 
-      {weather.apiKey && !changingKey ? (
+      {keySaved && !changingKey ? (
         <div className="flex items-center justify-between rounded-xl px-4 py-3 min-h-[44px]" style={cardStyle}>
           <span className="text-sm text-green-500 font-medium">✓ API key configured</span>
-          <button onClick={() => setChangingKey(true)} className="text-xs font-medium" style={{ color: '#3b82f6' }}>
-            Change
-          </button>
+          <div className="flex items-center gap-3">
+            <button onClick={() => setChangingKey(true)} className="text-xs font-medium" style={{ color: '#3b82f6' }}>
+              Change
+            </button>
+            <button onClick={handleRemove} className="text-xs font-medium" style={{ color: '#ef4444' }}>
+              Remove
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-2">
@@ -172,7 +185,7 @@ function WeatherApiSection() {
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSave()}
-            placeholder="Paste your API key from openweathermap.org"
+            placeholder={keySaved ? 'Saved. Enter a new value to replace it' : 'Paste your API key from openweathermap.org'}
             className="w-full rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
             style={inputStyle}
           />
@@ -180,7 +193,7 @@ function WeatherApiSection() {
             <TouchButton variant="primary" onClick={handleSave} disabled={!apiKey.trim()} className="flex-1">
               {saved ? '✓ Saved' : 'Save API Key'}
             </TouchButton>
-            {weather.apiKey && (
+            {keySaved && (
               <button onClick={() => { setChangingKey(false); setApiKey('') }} className="text-sm" style={{ color: 'var(--text-secondary)' }}>
                 Cancel
               </button>
@@ -315,15 +328,25 @@ function DropboxSection() {
 // ── Rachio (Sprinklers) ────────────────────────────────────────────────────────
 
 function RachioSection() {
-  const rachioApiKey    = useSettingsStore((s) => s.rachioApiKey)
-  const setRachioApiKey = useSettingsStore((s) => s.setRachioApiKey)
-  const [draft, setDraft] = useState(rachioApiKey)
+  // The key stays in the main process — only "is one saved" crosses.
+  const configured        = useSettingsStore((s) => s.configured.rachioApiKey)
+  const setRachioApiKey   = useSettingsStore((s) => s.setRachioApiKey)
+  const clearRachioApiKey = useSettingsStore((s) => s.clearRachioApiKey)
+  const [draft, setDraft] = useState('')
   const [saved, setSaved] = useState(false)
 
   const handleSave = () => {
+    if (!draft.trim()) return
     setRachioApiKey(draft.trim())
+    setDraft('')
     setSaved(true)
     setTimeout(() => setSaved(false), 2000)
+  }
+
+  const handleRemove = () => {
+    clearRachioApiKey()
+    setDraft('')
+    setSaved(false)
   }
 
   return (
@@ -340,7 +363,7 @@ function RachioSection() {
           value={draft}
           onChange={(e) => { setDraft(e.target.value); setSaved(false) }}
           onKeyDown={(e) => e.key === 'Enter' && handleSave()}
-          placeholder="Paste your Rachio API key…"
+          placeholder={configured ? 'Saved. Enter a new value to replace it' : 'Paste your Rachio API key…'}
           className="flex-1 px-4 py-2.5 rounded-xl text-sm outline-none font-mono min-h-[44px]"
           style={inputStyle}
         />
@@ -352,8 +375,17 @@ function RachioSection() {
         >
           {saved ? 'Saved' : 'Save'}
         </button>
+        {configured && (
+          <button
+            onClick={handleRemove}
+            className="px-5 py-2.5 rounded-xl font-semibold text-sm min-h-[44px]"
+            style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: '#ef4444' }}
+          >
+            Remove
+          </button>
+        )}
       </div>
-      {rachioApiKey && (
+      {configured && (
         <p className="text-xs" style={{ color: '#22c55e' }}>✓ API key configured.</p>
       )}
     </div>
@@ -363,21 +395,34 @@ function RachioSection() {
 // ── Rinnai (Water Heater) ──────────────────────────────────────────────────────
 
 function RinnaiSection() {
-  const rinnaiEmail          = useSettingsStore((s) => s.rinnaiEmail)
-  const rinnaiPassword       = useSettingsStore((s) => s.rinnaiPassword)
-  const setRinnaiCredentials = useSettingsStore((s) => s.setRinnaiCredentials)
+  const rinnaiEmail            = useSettingsStore((s) => s.rinnaiEmail)
+  // The password stays in the main process — only "is one saved" crosses.
+  const passwordSaved          = useSettingsStore((s) => s.configured.rinnaiPassword)
+  const setRinnaiCredentials   = useSettingsStore((s) => s.setRinnaiCredentials)
+  const clearRinnaiCredentials = useSettingsStore((s) => s.clearRinnaiCredentials)
 
   const [email, setEmail]       = useState(rinnaiEmail)
-  const [password, setPassword] = useState(rinnaiPassword ? '••••••••' : '')
+  const [password, setPassword] = useState('')
   const [editing, setEditing]   = useState(!rinnaiEmail)
   const [saved, setSaved]       = useState(false)
 
+  // A blank password is fine once one is saved: it is left untouched.
+  const canSave = !!email.trim() && (!!password.trim() || passwordSaved)
+
   const handleSave = () => {
-    if (!email.trim() || !password.trim() || password === '••••••••') return
+    if (!canSave) return
     setRinnaiCredentials(email.trim(), password)
+    setPassword('')
     setSaved(true)
     setEditing(false)
     setTimeout(() => setSaved(false), 2000)
+  }
+
+  const handleRemove = () => {
+    clearRinnaiCredentials()
+    setEmail('')
+    setPassword('')
+    setEditing(true)
   }
 
   return (
@@ -391,15 +436,26 @@ function RinnaiSection() {
       {!editing && rinnaiEmail ? (
         <div className="rounded-xl p-4 space-y-1" style={cardStyle}>
           <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{rinnaiEmail}</p>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Password saved</p>
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            {passwordSaved ? 'Password saved' : 'No password saved'}
+          </p>
           {saved && <p className="text-xs text-green-500">✓ Credentials saved</p>}
-          <button
-            onClick={() => { setEditing(true); setPassword('') }}
-            className="mt-2 text-sm font-semibold"
-            style={{ color: '#3b82f6' }}
-          >
-            Change credentials
-          </button>
+          <div className="flex gap-4 pt-1">
+            <button
+              onClick={() => { setEditing(true); setPassword('') }}
+              className="text-sm font-semibold"
+              style={{ color: '#3b82f6' }}
+            >
+              Change credentials
+            </button>
+            <button
+              onClick={handleRemove}
+              className="text-sm font-semibold"
+              style={{ color: '#ef4444' }}
+            >
+              Remove
+            </button>
+          </div>
         </div>
       ) : (
         <div className="space-y-2">
@@ -416,14 +472,14 @@ function RinnaiSection() {
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             onKeyDown={(e) => e.key === 'Enter' && handleSave()}
-            placeholder="Password"
+            placeholder={passwordSaved ? 'Saved. Enter a new value to replace it' : 'Password'}
             className="w-full px-4 py-2.5 rounded-xl text-sm outline-none min-h-[44px]"
             style={inputStyle}
           />
           <div className="flex gap-2">
             <button
               onClick={handleSave}
-              disabled={!email.trim() || !password.trim() || password === '••••••••'}
+              disabled={!canSave}
               className="px-5 py-2.5 rounded-xl font-semibold text-sm transition-all disabled:opacity-30 min-h-[44px]"
               style={{ background: saved ? '#22c55e' : '#3b82f6', color: '#fff' }}
             >
@@ -431,7 +487,7 @@ function RinnaiSection() {
             </button>
             {rinnaiEmail && (
               <button
-                onClick={() => { setEditing(false); setPassword('••••••••') }}
+                onClick={() => { setEditing(false); setPassword('') }}
                 className="px-5 py-2.5 rounded-xl font-semibold text-sm min-h-[44px]"
                 style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: 'var(--text-primary)' }}
               >

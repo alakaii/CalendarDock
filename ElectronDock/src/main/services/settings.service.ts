@@ -1,17 +1,25 @@
 import Store from 'electron-store'
 import { randomUUID } from 'crypto'
+import { chmodSync } from 'fs'
 import { safeStorage } from 'electron'
-import type { AppSettings, AppList, ListItem, MealPlan, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, TeslaVehicleConfig, ArtMode, ArtScaleMode, SlideshowArea } from '../../preload/types'
+import type { AppSettings, AppList, ListItem, MealPlan, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, TeslaVehicleConfig, ArtMode, ArtScaleMode, SlideshowArea, GoogleAccount, ConfiguredSecrets } from '../../preload/types'
 
-type StoredSettings = AppSettings & {
-  // Accounts with encrypted refresh tokens (base64 encoded, DPAPI encrypted)
-  accounts: Array<{
-    id: string
-    email: string
-    displayName: string
-    photoUrl?: string
-    encryptedRefreshToken: string
-  }>
+/** A Google account plus its refresh token. The ciphertext stays in main. */
+interface StoredAccount extends GoogleAccount {
+  // Refresh token ciphertext (base64 encoded, safeStorage/DPAPI)
+  encryptedRefreshToken: string
+}
+
+// `configured` is derived per request in getRendererSettings(), not persisted.
+type StoredSettings = Omit<AppSettings, 'accounts' | 'configured'> & {
+  accounts: StoredAccount[]
+  // Secret fields the renderer never receives. Each one is also listed in
+  // SECRET_KEYS below, which is what getRendererSettings() strips.
+  rachioApiKey:           string
+  rinnaiPassword:         string
+  teslaFleetClientSecret: string
+  wyzeBridgePassword:     string
+  wyzeBridgeApiKey:       string
   // Dropbox tokens stored encrypted — never sent to renderer
   dropboxEncryptedAccessToken:  string
   dropboxAccessTokenExpiry:     number
@@ -34,6 +42,45 @@ type StoredSettings = AppSettings & {
   // Per-album (keyed by album token): change-detection ctag + last sync result
   icloudAlbumMeta:    Record<string, { ctag: string; count: number; error: string; name: string }>
 }
+
+/**
+ * Every stored key that holds a credential. This is the single place to add a
+ * new one: getRendererSettings() strips each key listed here, and the renderer
+ * AppSettings type (src/preload/types.ts) deliberately does not declare them,
+ * so renderer code that tries to read one does not compile.
+ */
+export const SECRET_KEYS = [
+  'rachioApiKey',
+  'rinnaiPassword',
+  'teslaFleetClientSecret',
+  'wyzeBridgePassword',
+  'wyzeBridgeApiKey',
+  'dropboxEncryptedAccessToken',
+  'dropboxEncryptedRefreshToken',
+  'ringEncryptedRefreshToken',
+  'teslaFleetEncryptedRefreshToken',
+  'teslaGatewayEncryptedPassword',
+] as const satisfies readonly (keyof StoredSettings)[]
+
+export type SecretKey = (typeof SECRET_KEYS)[number]
+
+/**
+ * What `settings:get-all` hands the renderer: the store minus every secret,
+ * minus the per-album sync bookkeeping (keyed by raw album token, and read by
+ * the renderer through photos:icloud-status instead), with accounts stripped of
+ * their refresh tokens and the weather key masked. `configured` reports which
+ * credentials are present so forms can say "saved" without holding the value.
+ */
+export type RendererSettings =
+  Omit<StoredSettings, SecretKey | 'accounts' | 'icloudAlbumMeta'> & {
+    accounts:   GoogleAccount[]
+    configured: ConfiguredSecrets
+  }
+
+// The renderer-facing type must not declare any credential field.
+export type AppSettingsHoldsNoSecrets =
+  Extract<keyof AppSettings, SecretKey> extends never ? true : never
+export const appSettingsHoldsNoSecrets: AppSettingsHoldsNoSecrets = true
 
 const defaults: StoredSettings = {
   accounts: [],
@@ -174,8 +221,15 @@ const defaults: StoredSettings = {
 
 const store = new Store<StoredSettings>({
   name: 'settings',
-  defaults
+  defaults,
+  // The store holds credentials, so keep the file readable by its owner only.
+  // This applies when conf writes the file; POSIX only, ignored on Windows.
+  configFileMode: 0o600
 })
+
+// Tighten a settings file written before the mode above was set. Best effort:
+// chmod is a no-op on Windows and can fail on exotic filesystems.
+try { chmodSync(store.path, 0o600) } catch { /* not supported here */ }
 
 // Migration: seed the multi-folder list from the retired single-path setting
 // that shipped on production kiosks. Idempotent — only fires while the new
@@ -191,6 +245,35 @@ const store = new Store<StoredSettings>({
 export const settingsService = {
   getAll(): StoredSettings {
     return store.store
+  },
+
+  /**
+   * The renderer-safe view of the store. Secrets are removed outright and
+   * replaced by `configured` booleans; the weather key is masked because the
+   * renderer only tests it for truthiness.
+   */
+  getRendererSettings(): RendererSettings {
+    const all  = store.store
+    const rest = { ...all }
+    for (const key of SECRET_KEYS) delete (rest as Partial<StoredSettings>)[key]
+    delete (rest as Partial<StoredSettings>).icloudAlbumMeta
+
+    return {
+      ...rest,
+      accounts: all.accounts.map(({ encryptedRefreshToken: _token, ...account }) => account),
+      weather: {
+        ...all.weather,
+        apiKey: all.weather.apiKey ? '••••••••' : ''
+      },
+      configured: {
+        rachioApiKey:           !!all.rachioApiKey,
+        rinnaiPassword:         !!all.rinnaiPassword,
+        teslaFleetClientSecret: !!all.teslaFleetClientSecret,
+        wyzeBridgePassword:     !!all.wyzeBridgePassword,
+        wyzeBridgeApiKey:       !!all.wyzeBridgeApiKey,
+        weatherApiKey:          !!all.weather.apiKey,
+      }
+    }
   },
 
   get<K extends keyof StoredSettings>(key: K): StoredSettings[K] {
@@ -241,8 +324,14 @@ export const settingsService = {
     store.set('weather', { ...weather, units })
   },
 
-  setWeatherApiKey(apiKey: string): void {
+  /**
+   * Save a new key. The renderer's input starts empty once a key is stored, so
+   * an empty value means "keep what is saved"; `clear` is the explicit erase.
+   */
+  setWeatherApiKey(apiKey: string, clear = false): void {
     const weather = store.get('weather')
+    if (clear)   { store.set('weather', { ...weather, apiKey: '' }); return }
+    if (!apiKey) return
     store.set('weather', { ...weather, apiKey })
   },
 
@@ -428,13 +517,25 @@ export const settingsService = {
     store.set('cameras', cameras)
   },
 
-  setRachioApiKey(key: string): void {
+  /** Empty key = keep the saved one (the form starts blank); `clear` erases it. */
+  setRachioApiKey(key: string, clear = false): void {
+    if (clear) { store.set('rachioApiKey', ''); return }
+    if (!key)  return
     store.set('rachioApiKey', key)
   },
 
-  setRinnaiCredentials(email: string, password: string): void {
+  /**
+   * Save the Rinnai login. The password field starts blank once one is saved,
+   * so an empty password keeps the stored one and only the email is updated.
+   */
+  setRinnaiCredentials(email: string, password: string, clear = false): void {
+    if (clear) {
+      store.set('rinnaiEmail',    '')
+      store.set('rinnaiPassword', '')
+      return
+    }
     store.set('rinnaiEmail', email)
-    store.set('rinnaiPassword', password)
+    if (password) store.set('rinnaiPassword', password)
   },
 
   // ---- Tesla Fleet API ----
@@ -542,9 +643,10 @@ export const settingsService = {
   // ---- Dropbox ----
 
   setDropboxTokens(accessToken: string, refreshToken: string, accountId: string, expiry = 0): void {
-    // Always use safeStorage round-trip; it falls back to base64 when no
-    // OS keyring is available (Linux autologin), which is still symmetric.
-    // The previous canEncrypt branch caused asymmetric set/get on Linux.
+    // Always use the safeStorage round-trip. encryptString throws outright when
+    // no OS keyring backend is available (plain-text mode is never enabled), so
+    // there is no weaker path to fall into. The previous canEncrypt branch
+    // stored plain text on Linux and then tried to decrypt it, which broke.
     store.set('dropboxEncryptedAccessToken',  safeStorage.encryptString(accessToken).toString('base64'))
     store.set('dropboxEncryptedRefreshToken', safeStorage.encryptString(refreshToken).toString('base64'))
     store.set('dropboxAccessTokenExpiry', expiry)
@@ -635,12 +737,25 @@ export const settingsService = {
     store.set('activeHoldMinutes',     holdMinutes)
   },
 
-  setWyzeBridgeConfig(email: string, password: string, host: string, apiId: string, apiKey: string): void {
-    store.set('wyzeBridgeEmail',    email)
-    store.set('wyzeBridgePassword', password)
-    store.set('wyzeBridgeHost',     host)
-    store.set('wyzeBridgeApiId',    apiId)
-    store.set('wyzeBridgeApiKey',   apiKey)
+  /**
+   * Save the bridge config. The password and API key inputs start blank once
+   * they are stored, so an empty value for either keeps what is saved and lets
+   * the user change just the email, host or API ID. `clear` resets everything.
+   */
+  setWyzeBridgeConfig(email: string, password: string, host: string, apiId: string, apiKey: string, clear = false): void {
+    if (clear) {
+      store.set('wyzeBridgeEmail',    '')
+      store.set('wyzeBridgePassword', '')
+      store.set('wyzeBridgeHost',     'localhost:8554')
+      store.set('wyzeBridgeApiId',    '')
+      store.set('wyzeBridgeApiKey',   '')
+      return
+    }
+    store.set('wyzeBridgeEmail', email)
+    store.set('wyzeBridgeHost',  host)
+    store.set('wyzeBridgeApiId', apiId)
+    if (password) store.set('wyzeBridgePassword', password)
+    if (apiKey)   store.set('wyzeBridgeApiKey',   apiKey)
   },
 
   // ---- Ring ----

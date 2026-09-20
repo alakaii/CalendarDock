@@ -40,8 +40,12 @@ interface SettingsState extends AppSettings {
   setListsSelectedIds: (ids: string[]) => void
   // Integrations
   setCameras: (cameras: WyzeCamera[]) => void
+  /** Saves a new key. An empty key is ignored so a blank form keeps the saved one. */
   setRachioApiKey: (key: string) => void
+  clearRachioApiKey: () => void
+  /** An empty password keeps the saved one and updates only the email. */
   setRinnaiCredentials: (email: string, password: string) => void
+  clearRinnaiCredentials: () => void
   setMealsGoogleTaskList:  (accountId: string, taskListId: string) => void
   setFridgeGoogleTaskList: (accountId: string, taskListId: string) => void
   setCameraWakeEnabled:    (enabled: boolean) => void
@@ -50,7 +54,9 @@ interface SettingsState extends AppSettings {
   setCameraWakeThreshold:  (threshold: number) => void
   setPassiveDaySettings:   (backlightOffMinutes: number) => void
   setActiveDaySettings:    (sustainSeconds: number, holdMinutes: number) => void
+  /** Empty password / apiKey keep the saved ones. */
   setWyzeBridgeConfig: (email: string, password: string, host: string, apiId: string, apiKey: string) => void
+  clearWyzeBridgeConfig: () => void
   setRingSnapshotInterval: (seconds: number) => void
   setTeslaConnectionMode: (mode: 'fleet' | 'local') => void
   setIcloudAlbumUrls: (urls: string[]) => void
@@ -60,6 +66,14 @@ interface SettingsState extends AppSettings {
 
 const defaults: AppSettings = {
   accounts: [],
+  configured: {
+    rachioApiKey:           false,
+    rinnaiPassword:         false,
+    teslaFleetClientSecret: false,
+    wyzeBridgePassword:     false,
+    wyzeBridgeApiKey:       false,
+    weatherApiKey:          false,
+  },
   calendarPreferences: {},
   calendarOrder: [],
   weather: { location: '', units: 'imperial', apiKey: '' },
@@ -134,11 +148,8 @@ const defaults: AppSettings = {
   listsFilter: 'all' as ListsFilter,
   listsSelectedIds: [],
   cameras: [] as WyzeCamera[],
-  rachioApiKey: '',
   rinnaiEmail: '',
-  rinnaiPassword: '',
   teslaFleetClientId:     '',
-  teslaFleetClientSecret: '',
   teslaFleetRegion:       'na' as const,
   teslaEnergySiteId:      '',
   teslaSiteName:          '',
@@ -170,10 +181,8 @@ const defaults: AppSettings = {
   motionSustainSeconds:       6,
   activeHoldMinutes:          20,
   wyzeBridgeEmail:    '',
-  wyzeBridgePassword: '',
   wyzeBridgeHost:     'localhost:8554',
   wyzeBridgeApiId:    '',
-  wyzeBridgeApiKey:   '',
   ringAccountEmail:        '',
   ringSnapshotIntervalSec: 30,
 }
@@ -408,12 +417,29 @@ export const useSettingsStore = create<SettingsState>((set) => ({
 
   setRachioApiKey: (key) => {
     window.api.settings.setRachioApiKey(key)
-    set({ rachioApiKey: key })
+    if (!key) return
+    set((s) => ({ configured: { ...s.configured, rachioApiKey: true } }))
+  },
+
+  clearRachioApiKey: () => {
+    window.api.settings.setRachioApiKey('', true)
+    set((s) => ({ configured: { ...s.configured, rachioApiKey: false } }))
   },
 
   setRinnaiCredentials: (email, password) => {
     window.api.settings.setRinnaiCredentials(email, password)
-    set({ rinnaiEmail: email, rinnaiPassword: password })
+    set((s) => ({
+      rinnaiEmail: email,
+      configured: { ...s.configured, rinnaiPassword: s.configured.rinnaiPassword || !!password },
+    }))
+  },
+
+  clearRinnaiCredentials: () => {
+    window.api.settings.setRinnaiCredentials('', '', true)
+    set((s) => ({
+      rinnaiEmail: '',
+      configured: { ...s.configured, rinnaiPassword: false },
+    }))
   },
 
 setMealsGoogleTaskList: (accountId, taskListId) => {
@@ -458,10 +484,22 @@ setMealsGoogleTaskList: (accountId, taskListId) => {
 
   setWyzeBridgeConfig: (email, password, host, apiId, apiKey) => {
     window.api.settings.setWyzeBridgeConfig(email, password, host, apiId, apiKey)
-    set({
-      wyzeBridgeEmail: email, wyzeBridgePassword: password, wyzeBridgeHost: host,
-      wyzeBridgeApiId: apiId, wyzeBridgeApiKey: apiKey,
-    })
+    set((s) => ({
+      wyzeBridgeEmail: email, wyzeBridgeHost: host, wyzeBridgeApiId: apiId,
+      configured: {
+        ...s.configured,
+        wyzeBridgePassword: s.configured.wyzeBridgePassword || !!password,
+        wyzeBridgeApiKey:   s.configured.wyzeBridgeApiKey   || !!apiKey,
+      },
+    }))
+  },
+
+  clearWyzeBridgeConfig: () => {
+    window.api.settings.setWyzeBridgeConfig('', '', 'localhost:8554', '', '', true)
+    set((s) => ({
+      wyzeBridgeEmail: '', wyzeBridgeHost: 'localhost:8554', wyzeBridgeApiId: '',
+      configured: { ...s.configured, wyzeBridgePassword: false, wyzeBridgeApiKey: false },
+    }))
   },
 
   setRingSnapshotInterval: (seconds) => {
