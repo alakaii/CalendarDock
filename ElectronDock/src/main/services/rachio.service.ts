@@ -2,7 +2,8 @@ import type { RachioDevice, RachioZone, RachioSchedule } from '../../preload/typ
 
 const BASE = 'https://api.rach.io/1/public'
 
-async function rachioFetch(apiKey: string, path: string, method = 'GET', body?: unknown) {
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Rachio's JSON is untyped; callers narrow.
+async function rachioFetch(apiKey: string, path: string, method = 'GET', body?: unknown): Promise<any> {
   const res = await fetch(`${BASE}${path}`, {
     method,
     headers: {

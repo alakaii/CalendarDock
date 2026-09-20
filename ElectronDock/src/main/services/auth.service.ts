@@ -4,8 +4,8 @@ import { spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { safeStorage, shell } from 'electron'
 import { google } from 'googleapis'
-import { OAuth2Client } from 'google-auth-library'
-import { randomUUID } from 'crypto'
+import { OAuth2Client, CodeChallengeMethod } from 'google-auth-library'
+import { randomBytes, randomUUID } from 'crypto'
 import { settingsService } from './settings.service'
 
 // xdg-open is unreliable on snap-confined Linux kiosks. Spawn a known
@@ -33,9 +33,12 @@ function openInBrowser(url: string): void {
   shell.openExternal(url)
 }
 
-// Scopes needed for Calendar + Tasks access
+// Scopes needed for Calendar + Tasks access. Reads go through
+// calendar.readonly (calendarList.list, events.list); the only write we make
+// is events.insert, which calendar.events covers. Accounts connected before
+// this narrowing keep whatever they were granted until they re-consent.
 const SCOPES = [
-  'https://www.googleapis.com/auth/calendar',
+  'https://www.googleapis.com/auth/calendar.readonly',
   'https://www.googleapis.com/auth/calendar.events',
   'https://www.googleapis.com/auth/tasks',
   'openid',
@@ -65,41 +68,66 @@ function getFreePort(): Promise<number> {
   })
 }
 
-/** Start a one-shot HTTP server that captures the OAuth authorization code */
-function waitForCode(port: number): { promise: Promise<string>; cancel: () => void } {
+/**
+ * Start a one-shot HTTP server that captures the OAuth authorization code.
+ *
+ * Only a request to '/' carrying the state value we generated can finish the
+ * flow. Anything else (a favicon fetch, a stray probe, a callback from some
+ * other tab) gets a short response and the server keeps waiting, so the
+ * pending sign-in can't be ended by a request we didn't start.
+ */
+function waitForCode(port: number, expectedState: string): { promise: Promise<string>; cancel: () => void } {
   let srv: http.Server | null = null
 
   const promise = new Promise<string>((resolve, reject) => {
+    const page = (body: string) =>
+      '<html><body style="font-family:sans-serif;text-align:center;padding:60px;color:#0f172a">' +
+      body + '</body></html>'
+
+    const close = () => { srv?.close(); srv = null }
+
     srv = http.createServer((req, res) => {
       try {
         const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
-        const code = url.searchParams.get('code')
+        if (url.pathname !== '/') {
+          res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+          res.end('not found')
+          return
+        }
+
+        const code  = url.searchParams.get('code')
         const error = url.searchParams.get('error')
+        const state = url.searchParams.get('state')
 
-        const html = code
-          ? '<html><body style="font-family:sans-serif;text-align:center;padding:60px;color:#0f172a">' +
-            '<h2 style="color:#22c55e">&#10003; Signed in successfully!</h2>' +
-            '<p>You can close this tab and return to CalendarDock.</p></body></html>'
-          : '<html><body style="font-family:sans-serif;text-align:center;padding:60px;color:#0f172a">' +
-            '<h2>Sign-in cancelled</h2><p>You can close this tab.</p></body></html>'
-
-        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-        res.end(html)
-        srv?.close()
-        srv = null
+        if (state !== expectedState) {
+          res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(page('<h2>Unexpected sign-in response</h2><p>You can close this tab.</p>'))
+          return
+        }
 
         if (error || !code) {
+          res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+          res.end(page('<h2>Sign-in cancelled</h2><p>You can close this tab.</p>'))
+          close()
           reject(new Error(error ?? 'No auth code received'))
-        } else {
-          resolve(code)
+          return
         }
+
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(page(
+          '<h2 style="color:#22c55e">&#10003; Signed in successfully!</h2>' +
+          '<p>You can close this tab and return to CalendarDock.</p>'
+        ))
+        close()
+        resolve(code)
       } catch (err) {
+        close()
         reject(err)
       }
     })
 
-    srv!.listen(port, '127.0.0.1')
-    srv!.on('error', reject)
+    srv.listen(port, '127.0.0.1')
+    srv.on('error', (err) => { close(); reject(err) })
   })
 
   const cancel = () => { srv?.close(); srv = null }
@@ -212,13 +240,23 @@ export const authService = {
     const redirectUri = `http://127.0.0.1:${port}`
 
     const client = createOAuthClient(redirectUri)
+
+    // state ties the callback we accept to the request we made; PKCE (S256)
+    // ties the code exchange to this process, so a code captured off the
+    // loopback redirect is useless without the verifier.
+    const state = randomBytes(16).toString('hex')
+    const { codeVerifier, codeChallenge } = await client.generateCodeVerifierAsync()
+
     const authUrl = client.generateAuthUrl({
       access_type: 'offline',
       scope: SCOPES,
-      prompt: 'consent' // Always request refresh token
+      prompt: 'consent', // Always request refresh token
+      state,
+      code_challenge_method: CodeChallengeMethod.S256,
+      code_challenge: codeChallenge
     })
 
-    const { promise: codePromise, cancel } = waitForCode(port)
+    const { promise: codePromise, cancel } = waitForCode(port, state)
 
     // Open the browser
     openInBrowser(authUrl)
@@ -241,7 +279,7 @@ export const authService = {
     }
 
     // Exchange code for tokens
-    const { tokens } = await client.getToken(code)
+    const { tokens } = await client.getToken({ code, codeVerifier })
     client.setCredentials(tokens)
 
     if (!tokens.refresh_token) {
@@ -297,11 +335,14 @@ export const authService = {
   }
 }
 
-// Always round-trip through safeStorage. When the OS keyring isn't available
-// (Linux autologin) safeStorage falls back to base64 internally, which is
-// still symmetric — calling encryptString and decryptString as a pair always
-// recovers the original. The previous canEncrypt-conditional branch caused
-// asymmetric encrypt/decrypt that produced malformed tokens.
+// Always round-trip through safeStorage. encryptString throws outright when
+// no backend is available (this app never turns on plain-text mode), so there
+// is no weaker fallback to guard against: either the pair encrypts and
+// decrypts for real, or the call fails and the caller reports it. The previous
+// canEncrypt-conditional branch caused asymmetric encrypt/decrypt that
+// produced malformed tokens, which is why both sides are unconditional now.
+// waitForSafeStorageReady above absorbs the kiosk boot race that made the
+// first decrypt throw.
 function encryptToken(token: string): string {
   return safeStorage.encryptString(token).toString('base64')
 }

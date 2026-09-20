@@ -2,11 +2,13 @@ import { app } from 'electron'
 import { join } from 'path'
 import {
   appendFileSync,
+  chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   writeFileSync,
 } from 'fs'
+import { appendFile, readFile, writeFile } from 'fs/promises'
 
 // ============================================================
 // Event log service
@@ -18,8 +20,9 @@ import {
 // a human-readable Activity viewer in Settings.
 //
 // Population is deliberately low-touch:
-//   • Renderer events arrive via the log IPC bridge (log.handler.ts),
-//     which calls logEvent() directly after parsing their [prefix].
+//   • Renderer events arrive via the log IPC bridge (log.handler.ts), which
+//     calls logEvent() with the fixed 'renderer' source. Whatever [prefix]
+//     the renderer used stays inside the message text.
 //   • Main-process events are captured by monkey-patching console.warn /
 //     console.log at init: any line that *starts* with a [bracket] prefix
 //     is teed into the buffer, while still writing through to the original
@@ -40,6 +43,10 @@ const RING_MAX = 500
 /** Rotate the file down to this many lines once it grows past ROTATE_AT. */
 const ROTATE_AT = 2000
 const ROTATE_KEEP = 1000
+/** Re-check the file size after this many appends so rotation also happens while running. */
+const ROTATE_CHECK_EVERY = 100
+/** Owner-only: the log can quote error text from any subsystem. */
+const FILE_MODE = 0o600
 
 /** Sources handled elsewhere (renderer bridge) — don't double-capture from console. */
 const CONSOLE_SKIP_SOURCES = new Set(['renderer'])
@@ -63,6 +70,77 @@ function ensureFile(): void {
     /* ignore */
   }
   logFilePath = join(dir, 'eventlog.jsonl')
+  // Tighten an existing file; new ones are created with FILE_MODE by the
+  // append calls below. Best-effort: Windows ignores most of this.
+  try {
+    if (existsSync(logFilePath)) chmodSync(logFilePath, FILE_MODE)
+  } catch {
+    /* ignore */
+  }
+}
+
+/** Trim the file to ROTATE_KEEP lines when it has grown past ROTATE_AT. */
+async function rotateIfOversized(): Promise<void> {
+  try {
+    const raw = await readFile(logFilePath, 'utf8')
+    const lines = raw.split('\n').filter((l) => l.trim().length > 0)
+    if (lines.length <= ROTATE_AT) return
+    await writeFile(logFilePath, lines.slice(-ROTATE_KEEP).join('\n') + '\n', { encoding: 'utf8', mode: FILE_MODE })
+  } catch {
+    /* unreadable or read-only, leave the file alone */
+  }
+}
+
+// ── Append queue ────────────────────────────────────────────────────────────
+// Appends are asynchronous so a slow or full disk never blocks the main
+// process, but they go through one drain loop, so lines land in the order
+// logEvent() was called. Anything still queued when the process exits is
+// written synchronously on the way out.
+
+const pending: string[] = []
+let draining = false
+let appendsSinceCheck = 0
+let exitHookInstalled = false
+
+async function drain(): Promise<void> {
+  if (draining) return
+  draining = true
+  try {
+    while (pending.length > 0) {
+      const batch = pending.splice(0, pending.length)
+      await appendFile(logFilePath, batch.join(''), { encoding: 'utf8', mode: FILE_MODE })
+      appendsSinceCheck += batch.length
+      if (appendsSinceCheck >= ROTATE_CHECK_EVERY) {
+        appendsSinceCheck = 0
+        await rotateIfOversized()
+      }
+    }
+  } catch {
+    // Disk full or read-only: drop the backlog, the in-memory ring still works.
+    pending.length = 0
+  } finally {
+    draining = false
+  }
+}
+
+/** Write whatever is still queued. Registered on process exit. */
+function flushPendingSync(): void {
+  if (!logFilePath || pending.length === 0) return
+  const batch = pending.splice(0, pending.length)
+  try {
+    appendFileSync(logFilePath, batch.join(''), { encoding: 'utf8', mode: FILE_MODE })
+  } catch {
+    /* nothing more we can do on the way out */
+  }
+}
+
+function queueAppend(line: string): void {
+  pending.push(line)
+  if (!exitHookInstalled) {
+    exitHookInstalled = true
+    process.on('exit', flushPendingSync)
+  }
+  void drain()
 }
 
 /** On startup: seed the ring from the file tail, then rotate if oversized. */
@@ -94,7 +172,7 @@ function loadAndRotate(): void {
   // Rotate the on-disk file if it has grown too large.
   if (lines.length > ROTATE_AT) {
     try {
-      writeFileSync(logFilePath, lines.slice(-ROTATE_KEEP).join('\n') + '\n', 'utf8')
+      writeFileSync(logFilePath, lines.slice(-ROTATE_KEEP).join('\n') + '\n', { encoding: 'utf8', mode: FILE_MODE })
     } catch {
       /* ignore */
     }
@@ -114,11 +192,7 @@ export function logEvent(source: string, message: string): void {
   while (ring.length > RING_MAX) ring.shift()
 
   ensureFile()
-  try {
-    appendFileSync(logFilePath, JSON.stringify(entry) + '\n', 'utf8')
-  } catch {
-    /* disk full / read-only — the in-memory ring still works */
-  }
+  queueAppend(JSON.stringify(entry) + '\n')
 }
 
 /**

@@ -315,11 +315,13 @@ export const icloudService = {
           const finalCount = (await readdir(dir).catch(() => [] as string[]))
             .filter((f) => keyOfFile(f) === album.key && wanted.has(f)).length
           newMeta[album.token] = { ctag, count: finalCount, error: '', name }
-          console.log(`[icloud] ${album.token}: +${downloaded} -${pruned} → ${finalCount} photos`)
+          // Identify the album by its short cache key, not the share token,
+          // since bracketed console lines are teed into the on-disk activity log.
+          console.log(`[icloud] album ${album.key}: +${downloaded} -${pruned} → ${finalCount} photos`)
         } catch (err) {
           // Keep this album's cached files; record the error and move on.
           const msg = (err as Error).message || String(err)
-          console.warn(`[icloud] sync failed for ${album.token}:`, msg)
+          console.warn(`[icloud] sync failed for album ${album.key}:`, msg)
           newMeta[album.token] = {
             ctag:  prevMeta[album.token]?.ctag ?? '',
             count: albumFiles.length,

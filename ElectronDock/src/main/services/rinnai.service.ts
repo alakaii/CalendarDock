@@ -122,6 +122,12 @@ export const rinnaiService = {
   },
 
   async setTemperature(email: string, password: string, thingName: string, temp: number): Promise<void> {
+    // Last line of defence before the appliance: the handler already range-checks,
+    // but the shadow write is irreversible so refuse anything out of band here too.
+    // The Rinnai shadow takes Fahrenheit.
+    if (!Number.isFinite(temp) || temp < 90 || temp > 140) {
+      throw new Error('Rinnai setpoint out of range (90-140 °F)')
+    }
     const { idToken } = await getTokens(email, password)
     const res = await fetch(`${SHADOW_BASE}/${thingName}/shadow`, {
       method: 'PATCH',

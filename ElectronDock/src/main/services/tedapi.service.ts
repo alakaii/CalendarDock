@@ -27,9 +27,54 @@ import { STATUS_QUERY, STATUS_CODE_HEX } from './tedapi-query'
 const TEDAPI_USER = 'Tesla_Energy_Device'
 const REQUEST_TIMEOUT_MS = 6000
 
+/**
+ * Ceiling for a single gateway response, applied both to the bytes we read off
+ * the socket and to the gunzip output. Real status/config payloads are tens of
+ * kilobytes, so this only ever trips on a malfunctioning or unexpected peer.
+ */
+const MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+/** Hostname or dotted IPv4, optional :port. No scheme, path, or userinfo. */
+const HOST_RE = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/
+/** Bracketed IPv6 literal, optional :port, e.g. [fd00::1]:443. */
+const HOST_IPV6_RE = /^\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?$/
+
 // Self-signed gateway cert — accept it. keepAlive so back-to-back din+status
-// reuse one socket.
+// reuse one socket. This agent is used only by request() below, which only
+// ever talks to the configured Powerwall gateway; nothing else in the app
+// shares it. Follow-up: on the first successful connection, record the
+// gateway certificate's SHA-256 fingerprint and compare it on every later
+// connection, rejecting a mismatch. That needs a place to persist the
+// fingerprint (a new settings field), so it is not wired up here.
 const agent = new https.Agent({ rejectUnauthorized: false, keepAlive: true })
+
+/**
+ * Split the configured gateway address into hostname + port, rejecting
+ * anything that isn't a plain hostname/IP with an optional port (no scheme,
+ * no path, no userinfo). Any range is allowed, since installs vary.
+ */
+function parseHost(host: string): { hostname: string; port: number } {
+  const h = (host ?? '').trim()
+  const bad = new Error(
+    'Invalid Powerwall gateway address. Use a hostname or IP with an optional port, ' +
+    'for example 192.168.91.1, with no http:// prefix and no path.',
+  )
+  if (!h || !(HOST_RE.test(h) || HOST_IPV6_RE.test(h))) throw bad
+
+  let hostname = h
+  let port = 443
+  const colon = h.lastIndexOf(':')
+  const bracket = h.lastIndexOf(']')
+  if (colon > bracket && colon > 0) {
+    hostname = h.slice(0, colon)
+    port = Number(h.slice(colon + 1))
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw bad
+  }
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    hostname = hostname.slice(1, -1)  // node wants the bare IPv6 literal
+  }
+  return { hostname, port }
+}
 
 // ── Minimal protobuf writer ──────────────────────────────────────────────────
 // Only the field types we emit: varint (int32), length-delimited (string/bytes/
@@ -210,10 +255,17 @@ function authHeader(pwd: string): string {
 function maybeGunzip(buf: Buffer): Buffer {
   // Firmware 25.42.2+ gzip-compresses TEDAPI responses (magic 1f 8b).
   if (buf.length > 2 && buf[0] === 0x1f && buf[1] === 0x8b) {
+    // maxOutputLength bounds how far a small compressed body can expand;
+    // zlib throws ERR_BUFFER_TOO_LARGE past it, which we surface as a normal
+    // request failure rather than letting the decode run away.
     try {
-      return gunzipSync(buf)
-    } catch {
-      /* fall through to raw */
+      return gunzipSync(buf, { maxOutputLength: MAX_RESPONSE_BYTES })
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new Error('Powerwall gateway response was too large to decode.')
+      }
+      /* not really gzip, fall through to raw */
     }
   }
   return buf
@@ -226,11 +278,12 @@ function request(
   method: 'GET' | 'POST',
   body?: Buffer,
 ): Promise<Buffer> {
+  const { hostname, port } = parseHost(host)
   return new Promise((resolve, reject) => {
     const req = https.request(
       {
-        host,
-        port: 443,
+        host: hostname,
+        port,
         path,
         method,
         agent,
@@ -244,9 +297,30 @@ function request(
       (res) => {
         const status = res.statusCode ?? 0
         const parts: Buffer[] = []
-        res.on('data', (c: Buffer) => parts.push(c))
+        let received = 0
+        let overflowed = false
+        res.on('data', (c: Buffer) => {
+          if (overflowed) return
+          received += c.length
+          if (received > MAX_RESPONSE_BYTES) {
+            // Stop reading rather than buffering an unbounded body.
+            overflowed = true
+            parts.length = 0
+            req.destroy()
+            reject(new Error('Powerwall gateway sent an unexpectedly large response, so the request was aborted.'))
+            return
+          }
+          parts.push(c)
+        })
         res.on('end', () => {
-          const raw = maybeGunzip(Buffer.concat(parts))
+          if (overflowed) return
+          let raw: Buffer
+          try {
+            raw = maybeGunzip(Buffer.concat(parts))
+          } catch (err) {
+            reject(err)
+            return
+          }
           if (status === 403) {
             reject(new Error('Powerwall rejected the Gateway password (403). Check the password on the gateway sticker.'))
           } else if (status === 429 || status === 503) {

@@ -25,7 +25,7 @@
 //   /live_status is "Data" tier ($0.002/call), so 10-min polling lands
 //   under the $10/mo developer credit.
 
-import { createServer, type Server } from 'http'
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'http'
 import { spawn } from 'child_process'
 import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
@@ -40,15 +40,15 @@ const REDIRECT_URI  = `http://localhost:${REDIRECT_PORT}/callback`
 
 const AUTH_BASE = 'https://auth.tesla.com/oauth2/v3'
 
-// User-OAuth scopes. Energy is what we use today; the vehicle scopes are
-// included so a future vehicle tile can reuse the same refresh token without
-// forcing the user back through sign-in.
+// User-OAuth scopes. Energy is what we use today; vehicle_device_data is what
+// /products needs to list the cars for the Settings picker, so a future vehicle
+// tile can reuse the same refresh token without forcing the user back through
+// sign-in. Nothing reads vehicle position, so no location scope is requested.
 const SCOPES = [
   'openid',
   'offline_access',
   'energy_device_data',
   'vehicle_device_data',
-  'vehicle_location',
 ].join(' ')
 
 function fleetBase(region: 'na' | 'eu'): string {
@@ -83,12 +83,32 @@ function openInBrowser(url: string): void {
 
 function waitForCode(expectedState: string, timeoutMs = 5 * 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
-    let server: Server | null = null
-    const closeAndReject = (err: Error) => { server?.close(); server = null; reject(err) }
-    const closeAndResolve = (code: string) => { server?.close(); server = null; resolve(code) }
+    const servers: Server[] = []
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
 
-    server = createServer((req, res) => {
-      const u   = new URL(req.url ?? '/', `http://localhost:${REDIRECT_PORT}`)
+    const closeAll = (): void => {
+      if (timer) { clearTimeout(timer); timer = null }
+      for (const s of servers) {
+        try { s.close() } catch { /* never opened, or already closed */ }
+      }
+      servers.length = 0
+    }
+    const closeAndReject = (err: Error) => {
+      if (settled) return
+      settled = true
+      closeAll()
+      reject(err)
+    }
+    const closeAndResolve = (code: string) => {
+      if (settled) return
+      settled = true
+      closeAll()
+      resolve(code)
+    }
+
+    const handle = (req: IncomingMessage, res: ServerResponse): void => {
+      const u = new URL(req.url ?? '/', `http://localhost:${REDIRECT_PORT}`)
       if (u.pathname !== '/callback') {
         res.writeHead(404); res.end('not found'); return
       }
@@ -101,16 +121,21 @@ function waitForCode(expectedState: string, timeoutMs = 5 * 60_000): Promise<str
         '<body style="font-family:sans-serif;text-align:center;padding:60px;color:#0f172a">' +
         msg + '</body></html>'
 
+      // The state check comes first: only a callback that belongs to the
+      // sign-in we started may end it, whatever else it carries.
+      if (state !== expectedState) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(html('<h2>Unexpected sign-in response</h2><p>You can close this tab.</p>'))
+        return
+      }
+
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
 
       if (err) {
-        res.end(html(`<h2>Tesla sign-in error</h2><p>${err}</p><p>You can close this tab.</p>`))
+        // The page shows a fixed message; the detail stays in the Error so it
+        // reaches the app's own error reporting instead of the rendered page.
+        res.end(html('<h2>Tesla sign-in error</h2><p>CalendarDock was not connected. You can close this tab.</p>'))
         closeAndReject(new Error(`Tesla auth error: ${err}`))
-        return
-      }
-      if (state !== expectedState) {
-        res.end(html('<h2>State mismatch</h2><p>Possible CSRF — sign-in aborted.</p>'))
-        closeAndReject(new Error('Tesla auth state mismatch'))
         return
       }
       if (!code) {
@@ -123,12 +148,31 @@ function waitForCode(expectedState: string, timeoutMs = 5 * 60_000): Promise<str
         '<p>You can close this tab and return to CalendarDock.</p>'
       ))
       closeAndResolve(code)
-    })
+    }
 
-    server.listen(REDIRECT_PORT, '127.0.0.1')
-    server.on('error', closeAndReject)
+    // The registered redirect URI says "localhost". On hosts where that
+    // resolves to ::1 ahead of 127.0.0.1 the browser would hit nothing if we
+    // only bound IPv4, so listen on both loopback addresses and take whichever
+    // one the browser reaches. IPv6 is optional: a host without it just uses
+    // the IPv4 listener.
+    const listen = (host: string, ipv6Only: boolean, optional: boolean): void => {
+      const srv = createServer(handle)
+      servers.push(srv)
+      srv.on('error', (e: NodeJS.ErrnoException) => {
+        if (optional && (e.code === 'EADDRNOTAVAIL' || e.code === 'EAFNOSUPPORT' ||
+                         e.code === 'EINVAL' || e.code === 'EADDRINUSE')) {
+          try { srv.close() } catch { /* never opened */ }
+          return
+        }
+        closeAndReject(e)
+      })
+      srv.listen({ port: REDIRECT_PORT, host, ipv6Only })
+    }
 
-    setTimeout(() => closeAndReject(new Error('Tesla sign-in timed out after 5 minutes')), timeoutMs)
+    listen('127.0.0.1', false, false)
+    listen('::1', true, true)
+
+    timer = setTimeout(() => closeAndReject(new Error('Tesla sign-in timed out after 5 minutes')), timeoutMs)
   })
 }
 
