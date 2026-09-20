@@ -193,7 +193,7 @@ CalendarDock doesn't talk to Wyze directly — it talks to a local [`mrlt8/docke
 
 1. Install Docker.
 2. In **Settings → Cameras**, enter your Wyze account email + password and a hostname (defaults to `localhost`).
-3. The app will pull and start the `mrlt8/wyze-bridge` container automatically and stop it on app exit.
+3. The app will pull and start the `mrlt8/wyze-bridge` container automatically. It is created with `--restart unless-stopped` and keeps running after CalendarDock exits (and comes back after a reboot); stop or remove it from **Settings → Cameras** or with `docker stop wyze-bridge`. The bridge's ports (8554, 8888) are published on `127.0.0.1` only, so the streams are reachable from the dock machine and not from the rest of the network.
 
 ### Sprinklers (Rachio)
 

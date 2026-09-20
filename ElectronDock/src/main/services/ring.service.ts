@@ -82,6 +82,12 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 })
 
+// A busy port shouldn't take the app down at startup — the Ring tiles simply
+// won't render if the snapshot server can't listen.
+server.on('error', (err: any) => {
+  console.error(`[ring] Snapshot server error on port ${SNAPSHOT_PORT}:`, err?.message ?? err)
+})
+
 server.listen(SNAPSHOT_PORT, '127.0.0.1')
 
 async function getSnapshotJpeg(cameraId: string): Promise<Buffer> {

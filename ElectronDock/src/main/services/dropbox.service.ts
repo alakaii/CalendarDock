@@ -2,10 +2,12 @@
 import { createServer } from 'http'
 import { spawn } from 'child_process'
 import { createHash, randomBytes } from 'crypto'
-import { existsSync } from 'fs'
+import { createWriteStream, existsSync } from 'fs'
 import { shell } from 'electron'
 import { join } from 'path'
-import { writeFile } from 'fs/promises'
+import { rename, unlink } from 'fs/promises'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
 import { settingsService } from './settings.service'
 
 // On Linux kiosks where the only browser is snap-confined Firefox, xdg-open
@@ -47,6 +49,11 @@ const DOWNLOAD_URL  = 'https://content.dropboxapi.com/2/files/download'
 const ACCOUNT_URL   = 'https://api.dropboxapi.com/2/users/get_current_account'
 const PHOTO_EXTS    = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif'])
 
+// Slideshow photos are normally a few MB. Anything past this is not something
+// the dock wants to cache, so it is skipped at listing time and enforced again
+// while downloading (a listed size can be stale).
+const MAX_PHOTO_BYTES = 50 * 1024 * 1024
+
 // ── Helpers ──────────────────────────────────────────────────────────────────
 
 /**
@@ -78,6 +85,9 @@ function waitForCode(port: number, timeoutMs = 5 * 60_000): Promise<string> {
       if (code) resolve(code)
       else reject(new Error('No code in Dropbox callback'))
     })
+    // A port already in use (a stale attempt, another instance) fails the
+    // connect attempt instead of throwing out of the event loop.
+    server.on('error', reject)
     server.listen(port, '127.0.0.1')
     setTimeout(() => { server.close(); reject(new Error('Dropbox auth timed out after 5 minutes')) }, timeoutMs)
   })
@@ -214,21 +224,22 @@ export const dropboxService = {
         status: res.status,
         statusText: res.statusText,
         sentPath: folderPath,
-        sentBody: reqBody,
-        tokenPrefix: token.slice(0, 6) + '...',
-        responseBody: rawBody,
+        responseBody: rawBody.slice(0, 200),
       })
       let summary: string | undefined
       try { summary = JSON.parse(rawBody)?.error_summary } catch { /* not json */ }
       throw new Error(`Dropbox list failed: ${summary ?? res.status} — ${rawBody.slice(0, 200)}`)
     }
     let data = await res.json() as any
+    let oversized = 0
 
     while (true) {
       for (const entry of data.entries ?? []) {
         if (entry['.tag'] === 'file') {
           const ext = entry.name.slice(entry.name.lastIndexOf('.')).toLowerCase()
-          if (PHOTO_EXTS.has(ext)) photos.push(entry.path_lower as string)
+          if (!PHOTO_EXTS.has(ext)) continue
+          if (typeof entry.size === 'number' && entry.size > MAX_PHOTO_BYTES) { oversized++; continue }
+          photos.push(entry.path_lower as string)
         }
       }
       if (!data.has_more) break
@@ -238,6 +249,10 @@ export const dropboxService = {
         body:    JSON.stringify({ cursor: data.cursor }),
       })
       data = await res.json() as any
+    }
+
+    if (oversized > 0) {
+      console.log(`[dropbox] Skipped ${oversized} file(s) over ${MAX_PHOTO_BYTES / (1024 * 1024)} MB`)
     }
 
     return photos
@@ -300,14 +315,37 @@ export const dropboxService = {
                 'Dropbox-API-Arg': JSON.stringify({ path }),
               },
             })
-            if (!r.ok) return
-            const buf      = Buffer.from(await r.arrayBuffer())
+            if (!r.ok || !r.body) return
+
+            // Stream straight to disk under a temp name, then rename into
+            // place: the body never sits in memory in full, and the photo
+            // watcher never sees a half-written file.
             const filename = cacheNameForPath(path)
-            await writeFile(join(cacheDir, filename), buf)
+            const destPath = join(cacheDir, filename)
+            const tmpPath  = `${destPath}.part-${randomBytes(6).toString('hex')}`
+            let written = 0
+            try {
+              const limiter = new Transform({
+                transform(chunk, _enc, cb) {
+                  written += chunk.length
+                  if (written > MAX_PHOTO_BYTES) {
+                    cb(new Error(`File exceeds ${MAX_PHOTO_BYTES} bytes`))
+                    return
+                  }
+                  cb(null, chunk)
+                },
+              })
+              await pipeline(Readable.fromWeb(r.body as any), limiter, createWriteStream(tmpPath))
+              await rename(tmpPath, destPath)
+            } catch (err) {
+              await unlink(tmpPath).catch(() => { /* already gone */ })
+              throw err
+            }
+
             downloaded++
             onProgress?.(downloaded, paths.length)
           } catch {
-            // Skip silently — network blip, deleted file, etc.
+            // Skip silently — network blip, deleted file, oversized file, etc.
           }
         }))
       }
