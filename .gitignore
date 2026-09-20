@@ -28,8 +28,9 @@ electron-builder-cache/
 # Claude Code
 .claude/
 
-# Tesla handoff scratch files (the canonical handoff doc is tesla.txt — tracked.
-# tesla.txt.local and similar are local credential snapshots — never commit.)
+# Tesla handoff notes are local-only. They describe the home network and
+# device setup, and tesla.txt.local and similar hold credential snapshots.
+tesla.txt
 tesla.txt.local
 tesla.txt.*.local
 
