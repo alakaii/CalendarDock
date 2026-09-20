@@ -14,7 +14,7 @@ KIOSK_SSH_KEY="$HOME/.ssh/id_ed25519"
 # ──────────────────────────────────────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-SSH_OPTS="-i $KIOSK_SSH_KEY -o StrictHostKeyChecking=no -o ConnectTimeout=10"
+SSH_OPTS="-i $KIOSK_SSH_KEY -o StrictHostKeyChecking=accept-new -o ConnectTimeout=10"
 
 echo "▶ CalendarDock deploy to $KIOSK_HOST"
 echo ""
