@@ -25,7 +25,7 @@ async function loadRingModules(): Promise<{ RingApi: any; RingRestClient: any }>
     if (!restClientCtor) {
       // Older versions kept RingRestClient under a sub-path
       try {
-        const rest: any = await import('ring-client-api/lib/rest-client')
+        const rest: any = await import('ring-client-api/rest-client')
         restClientCtor = rest.RingRestClient ?? rest.default?.RingRestClient
       } catch { /* leave undefined */ }
     }
@@ -60,6 +60,13 @@ function snapshotTtlMs(): number {
 // ── HTTP server: serves the most recent snapshot for /ring-snapshot/<cameraId> ──
 
 const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+  // The only consumer is an <img> tag in our own renderer, so GET (and the
+  // HEAD the browser may send first) is the whole surface.
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.writeHead(405, { Allow: 'GET, HEAD' })
+    res.end()
+    return
+  }
   const match = req.url?.match(/^\/ring-snapshot\/([^/?]+)/)
   if (!match) {
     res.writeHead(404)
@@ -72,7 +79,6 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     res.writeHead(200, {
       'Content-Type':                 'image/jpeg',
       'Cache-Control':                'no-cache, no-store',
-      'Access-Control-Allow-Origin':  '*',
       'Content-Length':               jpeg.length,
     })
     res.end(jpeg)
@@ -87,6 +93,10 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
 server.on('error', (err: any) => {
   console.error(`[ring] Snapshot server error on port ${SNAPSHOT_PORT}:`, err?.message ?? err)
 })
+
+// A handful of tiles poll at once; a bounded socket count keeps a runaway
+// client from piling up connections (same cap as the camera stream server).
+server.maxConnections = 16
 
 server.listen(SNAPSHOT_PORT, '127.0.0.1')
 
@@ -155,7 +165,7 @@ function subscribeToRefreshTokenUpdates(): void {
 async function refreshCameraCache(): Promise<void> {
   if (!ringApi) return
   const cameras = await ringApi.getCameras()
-  cameraCache = new Map(cameras.map((c) => [String(c.id), c]))
+  cameraCache = new Map(cameras.map((c: AnyRingCamera) => [String(c.id), c]))
 }
 
 // ── Service surface ──────────────────────────────────────────────────────────

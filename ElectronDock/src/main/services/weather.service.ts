@@ -6,6 +6,34 @@ const FORECAST_URL = 'https://api.openweathermap.org/data/2.5/forecast'
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
 
+// The kiosk refreshes weather on a timer and nothing supervises it, so a hung
+// connection has to fail rather than stall the next refresh.
+const REQUEST_TIMEOUT_MS = 15_000
+
+// Only the fields this service actually reads are described; OpenWeatherMap
+// returns a good deal more.
+interface OwmCondition {
+  main?: string
+  icon?: string
+  description?: string
+}
+
+interface OwmCurrent {
+  main: { temp: number; feels_like: number; humidity: number }
+  weather: OwmCondition[]
+  name: string
+}
+
+interface OwmForecastSlot {
+  dt: number
+  main: { temp: number }
+  weather: OwmCondition[]
+}
+
+interface OwmForecast {
+  list: OwmForecastSlot[]
+}
+
 export const weatherService = {
   async fetch(): Promise<WeatherData> {
     const settings = settingsService.getAll()
@@ -20,12 +48,12 @@ export const weatherService = {
       units: units === 'imperial' ? 'imperial' : 'metric'
     })
 
-    const res = await fetch(`${BASE_URL}?${params}`)
+    const res = await fetch(`${BASE_URL}?${params}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     if (!res.ok) {
       throw new Error(`Weather API error: ${res.status} ${res.statusText}`)
     }
 
-    const data = await res.json()
+    const data = await res.json() as OwmCurrent
 
     return {
       temp: Math.round(data.main.temp),
@@ -53,20 +81,16 @@ export const weatherService = {
       cnt:   '40'  // 5 days × 8 slots/day
     })
 
-    const res = await fetch(`${FORECAST_URL}?${params}`)
+    const res = await fetch(`${FORECAST_URL}?${params}`, { signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
     if (!res.ok) {
       throw new Error(`Weather forecast API error: ${res.status} ${res.statusText}`)
     }
-    const data = await res.json()
+    const data = await res.json() as OwmForecast
 
     // Group 3-hour slots by local date string 'yyyy-MM-dd'
     const dayMap = new Map<string, { temps: number[]; icons: string[]; descs: string[] }>()
 
-    for (const item of data.list as Array<{
-      dt: number
-      main: { temp: number }
-      weather: Array<{ icon: string; description: string }>
-    }>) {
+    for (const item of data.list ?? []) {
       // Convert UTC timestamp to local date key
       const d   = new Date(item.dt * 1000)
       const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`

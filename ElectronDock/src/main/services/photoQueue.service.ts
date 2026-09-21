@@ -10,7 +10,7 @@
 import { join } from 'path'
 import { app } from 'electron'
 import type { BrowserWindow } from 'electron'
-import { unlink, readdir, stat, mkdir } from 'fs/promises'
+import { unlink, readdir, stat, mkdir, readFile, writeFile } from 'fs/promises'
 import { existsSync } from 'fs'
 import { settingsService } from './settings.service'
 import { photosService } from './photos.service'
@@ -39,6 +39,58 @@ function cacheSize(): number {
  */
 function batchSize(): number {
   return Math.max(1, Math.ceil(cacheSize() / 2))
+}
+
+// ── Interrupted-fill guard ────────────────────────────────────────────────────
+// A fill empties the cache dir before downloading, and only records
+// dropboxLastSync once the whole thing succeeds. A process that dies mid-fill
+// therefore repeats the same fill on every start. The marker below counts
+// fills that began but never finished; after MAX_FILL_ATTEMPTS inside
+// FILL_BACKOFF_HOURS the automatic fill stands down until the next scheduled
+// dawn refresh or a manual "Sync Now". It lives beside the cache dir, never
+// inside it, because the fill empties the cache dir.
+
+const MAX_FILL_ATTEMPTS  = 3
+const FILL_BACKOFF_HOURS = 6
+
+type FillMarker = { startedAt: number; attempts: number }
+
+function markerPath(): string {
+  return join(app.getPath('userData'), 'dropbox-fill-attempts.json')
+}
+
+/** Missing, unreadable or malformed markers all read as "no attempt recorded". */
+async function readFillMarker(): Promise<FillMarker | null> {
+  try {
+    const parsed = JSON.parse(await readFile(markerPath(), 'utf8')) as Partial<FillMarker>
+    if (!Number.isFinite(parsed?.startedAt) || !Number.isFinite(parsed?.attempts)) return null
+    return { startedAt: Number(parsed.startedAt), attempts: Number(parsed.attempts) }
+  } catch {
+    return null
+  }
+}
+
+async function recordFillAttempt(): Promise<void> {
+  const prev   = await readFillMarker()
+  const recent = prev !== null && Date.now() - prev.startedAt < FILL_BACKOFF_HOURS * 3_600_000
+  const next: FillMarker = { startedAt: Date.now(), attempts: (recent ? prev!.attempts : 0) + 1 }
+  await writeFile(markerPath(), JSON.stringify(next)).catch(() => {})
+}
+
+async function clearFillMarker(): Promise<void> {
+  await unlink(markerPath()).catch(() => {})
+}
+
+/**
+ * Drop half-written downloads left behind by an interrupted fill. They already
+ * fall outside SUPPORTED_EXTS (a name ending `.jpg.part-abc123` has extension
+ * `.part-abc123`), so they were never listed; this just reclaims the space.
+ */
+async function removePartFiles(cacheDir: string): Promise<void> {
+  const files = await readdir(cacheDir).catch(() => [] as string[])
+  await Promise.all(
+    files.filter((f) => f.includes('.part-')).map((f) => unlink(join(cacheDir, f)).catch(() => {}))
+  )
 }
 
 /** In-place Fisher-Yates shuffle */
@@ -131,8 +183,20 @@ export const photoQueueService = {
     const cacheExists = existsSync(cacheDir)
 
     if (!cacheExists || hoursSince > 23) {
-      console.log('[photoQueue] Stale / missing cache — running initial fill')
-      this._doInitialFill().catch(console.error)
+      const marker  = await readFillMarker()
+      const stalled = marker !== null &&
+        marker.attempts >= MAX_FILL_ATTEMPTS &&
+        Date.now() - marker.startedAt < FILL_BACKOFF_HOURS * 3_600_000
+      if (stalled) {
+        console.log(
+          `[photoQueue] ${marker!.attempts} fills started without finishing, automatic sync paused ` +
+          'until the next scheduled sync or a manual "Sync Now"'
+        )
+        await this._loadExistingCache(cacheDir)
+      } else {
+        console.log('[photoQueue] Stale / missing cache — running initial fill')
+        this._doInitialFill(true).catch(console.error)
+      }
     } else {
       console.log('[photoQueue] Cache is fresh — loading existing files')
       await this._loadExistingCache(cacheDir)
@@ -167,7 +231,8 @@ export const photoQueueService = {
 
   // ── Initial fill (also called by "Sync Now") ─────────────────────────────────
 
-  async _doInitialFill(): Promise<{ ok: boolean; indexed: number; cached: number; error: string }> {
+  /** `auto` marks the unattended start-up fill; a user-triggered sync clears the backoff. */
+  async _doInitialFill(auto = false): Promise<{ ok: boolean; indexed: number; cached: number; error: string }> {
     if (isWorking) {
       return { ok: false, indexed: 0, cached: downloadedFiles.length, error: 'Sync already in progress' }
     }
@@ -176,6 +241,8 @@ export const photoQueueService = {
     let indexed = 0
 
     try {
+      if (!auto) await clearFillMarker()
+      await recordFillAttempt()
       emit(0, 'Fetching photo index from Dropbox…')
       const settings  = settingsService.getAll()
       const allPhotos = await dropboxService.listAllPhotosMulti(settings.dropboxFolderPaths)
@@ -207,6 +274,7 @@ export const photoQueueService = {
       // Reload actual filenames from disk (some may have failed to download)
       await this._loadExistingCache(cacheDir)
       settingsService.setDropboxLastSync(Date.now())
+      await clearFillMarker()
       emit(100, `Done — ${downloadedFiles.length} photos loaded`)
       console.log(`[photoQueue] Initial fill complete: ${downloadedFiles.length} photos`)
       return { ok: true, indexed, cached: downloadedFiles.length, error: '' }
@@ -274,6 +342,7 @@ export const photoQueueService = {
       }
 
       emit(0, 'Dawn refresh — fetching latest index from Dropbox…')
+      await removePartFiles(cacheDir)
 
       // 1. Evict photos that have been shown since last top-up
       const evictCount = Math.min(advanceCount, downloadedFiles.length)

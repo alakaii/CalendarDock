@@ -14,7 +14,11 @@
 import { join } from 'path'
 import { app } from 'electron'
 import type { BrowserWindow } from 'electron'
-import { readdir, unlink, writeFile, mkdir } from 'fs/promises'
+import { randomBytes } from 'crypto'
+import { createWriteStream } from 'fs'
+import { readdir, unlink, rename, mkdir } from 'fs/promises'
+import { Readable, Transform } from 'stream'
+import { pipeline } from 'stream/promises'
 import { settingsService } from './settings.service'
 import { photosService } from './photos.service'
 import type { IcloudAlbumStatus, IcloudStatus, IcloudSyncResult } from '../../preload/types'
@@ -28,6 +32,26 @@ const STALE_HOURS = 6                    // don't auto-resync more often than th
 // Any pXX host works as an entry point; Apple 330-redirects to the album's real
 // partition, which we then follow.
 const ENTRY_HOST  = 'p23-sharedstreams.icloud.com'
+// One shared album shouldn't be able to fill the kiosk's disk. The item cap
+// bounds how many photos a single album contributes; the byte cap is enforced
+// while streaming, since a signed URL's Content-Length can be absent or stale.
+const MAX_ALBUM_ITEMS = 2000
+const MAX_FILE_BYTES  = 50 * 1024 * 1024
+
+// Every host below comes out of Apple's own responses: the partition host from
+// the 330 redirect (X-Apple-MMe-Host, e.g. p23-sharedstreams.icloud.com) and
+// the asset host from webasseturls (url_location, e.g. cvws.icloud-content.com).
+// Requiring one of Apple's suffixes keeps a mangled or substituted response
+// from pointing the downloader somewhere else.
+const ALLOWED_HOST_SUFFIXES = ['.icloud-content.com', '.icloud.com', '.apple.com']
+
+function isAppleHost(host: unknown): host is string {
+  if (typeof host !== 'string') return false
+  const h = host.trim().toLowerCase()
+  // No port, no userinfo, no path: this value is interpolated into a URL.
+  if (!/^[a-z0-9.-]+$/.test(h) || h.includes('..')) return false
+  return ALLOWED_HOST_SUFFIXES.some((suffix) => h.endsWith(suffix))
+}
 
 const COMMON_HEADERS = {
   'Content-Type': 'text/plain',
@@ -98,6 +122,7 @@ async function apiPost(host: string, token: string, endpoint: string, body: unkn
       const redirect = await res.json().catch(() => ({})) as any
       const next = redirect['X-Apple-MMe-Host']
       if (!next) throw new Error('iCloud 330 redirect missing X-Apple-MMe-Host')
+      if (!isAppleHost(next)) throw new Error('iCloud 330 redirect named an unexpected host')
       current = next
       continue
     }
@@ -112,11 +137,17 @@ async function apiPost(host: string, token: string, endpoint: string, body: unkn
 function chooseDerivatives(photos: StreamPhoto[], key: string): Chosen[] {
   const chosen: Chosen[] = []
   for (const photo of photos ?? []) {
+    if (chosen.length >= MAX_ALBUM_ITEMS) {
+      console.log(`[icloud] album ${key}: index capped at ${MAX_ALBUM_ITEMS} photos`)
+      break
+    }
     if (!photo || photo.mediaAssetType === 'video') continue
     const guid = photo.photoGuid
     if (!guid) continue
+    // Largest derivative that still fits the per-file cap.
     const derivs = Object.values(photo.derivatives ?? {}).filter(
-      (d): d is Derivative => !!d && !!d.checksum && Number(d.fileSize) > 0
+      (d): d is Derivative =>
+        !!d && !!d.checksum && Number(d.fileSize) > 0 && Number(d.fileSize) <= MAX_FILE_BYTES
     )
     if (derivs.length === 0) continue
     derivs.sort((a, b) => Number(b.fileSize) - Number(a.fileSize))
@@ -151,9 +182,14 @@ export const icloudService = {
   /** Directory where cached iCloud photos live (also used by the cdphoto protocol). */
   cacheDir,
 
-  /** True when a filename belongs to the iCloud cache (routing hint for the protocol handler). */
+  /**
+   * True when a filename belongs to the iCloud cache (routing hint for the
+   * protocol handler). Half-written downloads (`....jpg.part-abc123`) carry the
+   * prefix too but are never a photo, so they are excluded here and therefore
+   * from every disk listing below.
+   */
   owns(filename: string): boolean {
-    return filename.startsWith(PREFIX)
+    return filename.startsWith(PREFIX) && !filename.includes('.part-')
   },
 
   getStatus(): IcloudStatus {
@@ -240,6 +276,10 @@ export const icloudService = {
       if (albums.length === 0) throw new Error('No iCloud album links configured (paste a shared-album URL).')
 
       await mkdir(dir, { recursive: true })
+      // Clear temp files an interrupted download left behind.
+      const leftovers = (await readdir(dir).catch(() => [] as string[])).filter((f) => f.includes('.part-'))
+      await Promise.all(leftovers.map((f) => unlink(join(dir, f)).catch(() => {})))
+
       const prevMeta = s.icloudAlbumMeta ?? {}
       const newMeta: Record<string, { ctag: string; count: number; error: string; name: string }> = {}
       const errors: string[] = []
@@ -299,13 +339,40 @@ export const icloudService = {
               await Promise.all(slice.map(async (c) => {
                 const item = items[c.checksum]
                 if (!item?.url_location || !item?.url_path) return
+                if (!isAppleHost(item.url_location)) return
                 try {
                   const r = await fetch(`https://${item.url_location}${item.url_path}`, { signal: AbortSignal.timeout(60_000) })
-                  if (!r.ok) return
-                  await writeFile(join(dir, c.filename), Buffer.from(await r.arrayBuffer()))
+                  if (!r.ok || !r.body) return
+                  const declared = Number(r.headers.get('content-length'))
+                  if (Number.isFinite(declared) && declared > MAX_FILE_BYTES) return
+
+                  // Stream to a temp name and rename into place: the body never
+                  // sits in memory in full, the cap is enforced against the
+                  // bytes that actually arrive, and the photo watcher never
+                  // sees a half-written file.
+                  const destPath = join(dir, c.filename)
+                  const tmpPath  = `${destPath}.part-${randomBytes(6).toString('hex')}`
+                  let written = 0
+                  try {
+                    const limiter = new Transform({
+                      transform(chunk, _enc, cb) {
+                        written += chunk.length
+                        if (written > MAX_FILE_BYTES) {
+                          cb(new Error(`File exceeds ${MAX_FILE_BYTES} bytes`))
+                          return
+                        }
+                        cb(null, chunk)
+                      },
+                    })
+                    await pipeline(Readable.fromWeb(r.body as any), limiter, createWriteStream(tmpPath))
+                    await rename(tmpPath, destPath)
+                  } catch (err) {
+                    await unlink(tmpPath).catch(() => { /* already gone */ })
+                    throw err
+                  }
                   downloaded++
                 } catch {
-                  // Skip silently — signed URL expiry / network blip.
+                  // Skip silently: signed URL expiry, network blip, oversized file.
                 }
               }))
             }

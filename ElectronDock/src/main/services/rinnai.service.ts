@@ -107,7 +107,11 @@ export const rinnaiService = {
     const data = await graphql(tokens.idToken, GET_USER_BY_EMAIL_QUERY, { email }, false, true)
     const userItems = data?.getUserByEmail?.items ?? []
     const items = userItems.flatMap((u: any) => u.devices?.items ?? [])
-    console.log('[rinnai] raw device items:', JSON.stringify(items, null, 2))
+    // Summary only: bracketed console lines are teed into the on-disk activity
+    // log, and the raw items carry serials, the account id and the home address.
+    // thing_name is the IoT identifier, so only the user-chosen label is logged.
+    const names = items.map((d: any) => String(d?.device_name || 'unnamed'))
+    console.log(`[rinnai] ${items.length} device(s): ${names.join(', ')}`)
     return items.map((d: any): RinnaiDevice => ({
       thingName: d.thing_name,
       name: d.device_name || d.thing_name,

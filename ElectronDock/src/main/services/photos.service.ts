@@ -1,8 +1,21 @@
 import chokidar, { FSWatcher } from 'chokidar'
 import { BrowserWindow } from 'electron'
-import { extname, basename } from 'path'
+import { extname, basename, parse as parsePath, resolve } from 'path'
 
 const SUPPORTED_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.heif'])
+
+// Watching a whole drive would walk every directory on it and, on Linux, use
+// up the inotify watch budget long before it finished. Cap how deep a
+// mis-configured folder can take the watcher.
+const MAX_WATCH_DEPTH = 8
+
+/** True for an empty path or a filesystem root ('/', 'C:\', a UNC share root). */
+function isUnwatchablePath(folderPath: string): boolean {
+  const trimmed = (folderPath || '').trim()
+  if (!trimmed) return true
+  const full = resolve(trimmed)
+  return parsePath(full).root === full
+}
 
 let watcher: FSWatcher | null = null
 // The slideshow pool is the union of two independent sources:
@@ -23,6 +36,11 @@ function emit(): void {
 
 export const photosService = {
   startWatcher(folderPath: string, win: BrowserWindow): void {
+    if (isUnwatchablePath(folderPath)) {
+      console.warn('[photos] Photo folder is empty or a filesystem root, watcher not started')
+      return
+    }
+
     if (watcher) {
       watcher.close()
     }
@@ -31,9 +49,12 @@ export const photosService = {
     mainList = []
 
     watcher = chokidar.watch(folderPath, {
-      ignored: /(^|[/\\])\../, // ignore dotfiles
+      // Dotfiles, plus the temp names in-flight downloads write
+      // (photo.jpg.part-abc123) so a half-written file is never listed.
+      ignored: /(^|[/\\])\..|\.part-/,
       persistent: true,
       ignoreInitial: false,
+      depth: MAX_WATCH_DEPTH,
       awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 500 }
     })
 

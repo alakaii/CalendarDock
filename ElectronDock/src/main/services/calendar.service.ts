@@ -2,6 +2,11 @@ import { google } from 'googleapis'
 import { authService } from './auth.service'
 import type { CalendarEvent, CalendarListItem, CreateEventPayload } from '../../preload/types'
 
+// A calendar with a pathological recurrence rule can page forever. The dock
+// shows a few weeks at a time, so stop well before that becomes a problem.
+const MAX_EVENT_PAGES          = 20
+const MAX_EVENTS_PER_CALENDAR  = 5000
+
 export const calendarService = {
   /** List all sub-calendars for an account */
   async listCalendars(accountId: string): Promise<CalendarListItem[]> {
@@ -87,8 +92,18 @@ async function fetchCalendarEvents(
   const calendar = google.calendar({ version: 'v3', auth: client })
   const events: CalendarEvent[] = []
   let pageToken: string | undefined
+  let pages = 0
 
   do {
+    if (pages >= MAX_EVENT_PAGES || events.length >= MAX_EVENTS_PER_CALENDAR) {
+      console.warn(
+        `[calendar] Stopped paging ${calendarId} at ${pages} page(s) / ${events.length} events ` +
+        '(the requested window is larger than the dock will render)'
+      )
+      break
+    }
+    pages++
+
     const response = await calendar.events.list({
       calendarId,
       timeMin,

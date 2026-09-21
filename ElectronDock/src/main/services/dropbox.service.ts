@@ -74,22 +74,75 @@ function generatePKCE() {
   return { verifier, challenge }
 }
 
-function waitForCode(port: number, timeoutMs = 5 * 60_000): Promise<string> {
+/**
+ * Start a one-shot HTTP server that captures the OAuth authorization code.
+ *
+ * Only a request to '/' carrying the state value we generated can finish the
+ * flow. Anything else (a favicon fetch, a stray probe, a callback from some
+ * other tab) gets a short response and the server keeps waiting.
+ */
+function waitForCode(port: number, expectedState: string, timeoutMs = 5 * 60_000): Promise<string> {
   return new Promise((resolve, reject) => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+
+    const page = (body: string) =>
+      '<!DOCTYPE html><html><head><meta charset="utf-8"></head>' +
+      '<body style="font-family:sans-serif;padding:2rem">' + body + '</body></html>'
+
+    const cleanup = (): void => {
+      if (timer) { clearTimeout(timer); timer = null }
+      try { server.close() } catch { /* never opened, or already closed */ }
+    }
+    const finishOk = (code: string): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve(code)
+    }
+    const finishErr = (err: Error): void => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(err)
+    }
+
     const server = createServer((req, res) => {
-      const url  = new URL(req.url!, `http://127.0.0.1:${port}`)
-      const code = url.searchParams.get('code')
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`)
+      if (url.pathname !== '/') {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' })
+        res.end('not found')
+        return
+      }
+
+      const code  = url.searchParams.get('code')
+      const state = url.searchParams.get('state')
+
+      // The state check comes first: only a callback belonging to the connect
+      // attempt we started may end it, whatever else it carries.
+      if (state !== expectedState) {
+        res.writeHead(400, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(page('<h2>Unexpected sign-in response</h2><p>You can close this tab.</p>'))
+        return
+      }
+
+      if (!code) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+        res.end(page('<h2>Sign-in cancelled</h2><p>You can close this tab.</p>'))
+        finishErr(new Error('No code in Dropbox callback'))
+        return
+      }
+
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
-      res.end('<!DOCTYPE html><html><head><meta charset="utf-8"></head><body style="font-family:sans-serif;padding:2rem"><h2>&#10003; CalendarDock connected to Dropbox!</h2><p>You can close this tab.</p></body></html>')
-      server.close()
-      if (code) resolve(code)
-      else reject(new Error('No code in Dropbox callback'))
+      res.end(page('<h2>&#10003; CalendarDock connected to Dropbox!</h2><p>You can close this tab.</p>'))
+      finishOk(code)
     })
+
     // A port already in use (a stale attempt, another instance) fails the
     // connect attempt instead of throwing out of the event loop.
-    server.on('error', reject)
+    server.on('error', (err) => finishErr(err))
     server.listen(port, '127.0.0.1')
-    setTimeout(() => { server.close(); reject(new Error('Dropbox auth timed out after 5 minutes')) }, timeoutMs)
+    timer = setTimeout(() => finishErr(new Error('Dropbox auth timed out after 5 minutes')), timeoutMs)
   })
 }
 
@@ -107,6 +160,9 @@ export const dropboxService = {
     const port        = DROPBOX_REDIRECT_PORT
     const redirectUri = `http://127.0.0.1:${port}`
     const { verifier, challenge } = generatePKCE()
+    // state ties the callback we accept to the request we made; PKCE (S256)
+    // still does the work of binding the code to this client.
+    const state = randomBytes(16).toString('hex')
 
     const authUrl = new URL(AUTH_URL)
     authUrl.searchParams.set('client_id',             appKey)
@@ -114,10 +170,11 @@ export const dropboxService = {
     authUrl.searchParams.set('code_challenge',        challenge)
     authUrl.searchParams.set('code_challenge_method', 'S256')
     authUrl.searchParams.set('token_access_type',     'offline')
+    authUrl.searchParams.set('state',                 state)
     authUrl.searchParams.set('redirect_uri',          redirectUri)
 
     openInBrowser(authUrl.toString())
-    const code = await waitForCode(port)
+    const code = await waitForCode(port, state)
 
     const body = new URLSearchParams({
       code,
