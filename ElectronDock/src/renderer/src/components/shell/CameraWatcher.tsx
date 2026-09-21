@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useUIStore } from '../../store/ui.slice'
 import { useSettingsStore } from '../../store/settings.slice'
-import { useMotionDetector } from '../../hooks/useMotionDetector'
+import { useMotionDetector, type ScoreResult } from '../../hooks/useMotionDetector'
 import { isInDeepSleepNow } from '../../utils/deepSleep'
 
 /** Low threshold used only for mode-switching sustain tracking (not for waking from standby) */
@@ -15,6 +15,14 @@ const FPS = 4
  * presence would trip passive→active and instantly undo the press.
  */
 const PRESS_IMMUNITY_MS = 5 * 60_000
+
+/**
+ * Rate limit for the "global light change suppressed" log line. Sunrise
+ * auto-exposure steps arrive in clusters of consecutive frames; one line per
+ * minute is enough to confirm at the next log review that the guard fired at
+ * dawn, without flooding the on-disk activity log at 4 fps.
+ */
+const GLOBAL_LOG_INTERVAL_MS = 60_000
 
 // NOTE: the backlight is owned by DisplayPowerManager, not here. This component
 // only runs the camera and drives the passive ↔ active dayMode. Night sleep
@@ -74,6 +82,7 @@ export default function CameraWatcher() {
 
   const holdTimerRef      = useRef<ReturnType<typeof setTimeout> | null>(null)
   const sustainStartRef   = useRef<number | null>(null)
+  const lastGlobalLogRef  = useRef(0)
 
   // Keep latest values accessible inside stable callbacks
   const dayModeRef             = useRef(dayMode)
@@ -144,7 +153,20 @@ export default function CameraWatcher() {
 
   // onFrame: every frame's score is passed here for sustained-motion mode switching.
   // Uses refs so it never becomes stale inside the hook's optsRef.
-  const handleFrame = (score: number) => {
+  const handleFrame = (score: number, _luminance: number, result?: ScoreResult) => {
+    // A frame the detector flagged as a global lighting/exposure event already
+    // scores 0, so it can never sustain motion. Log it (at most once a minute)
+    // so a dawn false-trigger investigation can see the guard doing its job.
+    if (result?.globalChange) {
+      const now = Date.now()
+      if (now - lastGlobalLogRef.current > GLOBAL_LOG_INTERVAL_MS) {
+        lastGlobalLogRef.current = now
+        console.warn(
+          `[CameraWake] ignored global light change (mean ${Math.round(result.prevMean)} -> ${Math.round(result.meanGray)})`,
+        )
+      }
+    }
+
     const isMoving = score > ANY_MOTION_THRESHOLD
     const dm       = dayModeRef.current
 

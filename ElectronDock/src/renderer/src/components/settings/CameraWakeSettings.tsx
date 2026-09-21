@@ -1,7 +1,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useSettingsStore } from '../../store/settings.slice'
 import { useUIStore } from '../../store/ui.slice'
-import { FRAME_W, FRAME_H, FRAME_PX, seedBackground, scoreAndUpdate } from '../../hooks/useMotionDetector'
+import {
+  FRAME_W, FRAME_H, FRAME_PX,
+  seedDetector, scoreAndUpdate,
+  type DetectorState,
+} from '../../hooks/useMotionDetector'
 
 type WizardPhase =
   | 'idle'
@@ -64,9 +68,10 @@ export default function CameraWakeSettings() {
   const canvasRef   = useRef<HTMLCanvasElement | null>(null)
   const streamRef   = useRef<MediaStream | null>(null)
   const activeRef   = useRef(false)
-  // Adaptive-background buffers for the wizard's own detector runs. Kept in
-  // refs so they survive re-renders inside the sampling / testing loops.
-  const bgRef       = useRef<Float32Array | null>(null)
+  // Detector state (adaptive background + global-change guard bookkeeping) for
+  // the wizard's own runs. Kept in a ref so it survives re-renders inside the
+  // sampling / testing loops, and separate from the live watcher's instance.
+  const bgRef       = useRef<DetectorState | null>(null)
   const prevOverRef = useRef(false)
 
   // ── Camera helpers ─────────────────────────────────────────────────────────────
@@ -177,8 +182,8 @@ export default function CameraWakeSettings() {
       if (!activeRef.current) { clearInterval(iv); return }
       const gray = grabGray()
       if (gray) {
-        if (!bgRef.current) bgRef.current = seedBackground(gray)
-        const s = scoreAndUpdate(gray, bgRef.current, pixelNoise)
+        if (!bgRef.current) bgRef.current = seedDetector(gray)
+        const s = scoreAndUpdate(gray, bgRef.current, pixelNoise).score
         if (s > maxScore) maxScore = s
       }
       elapsed += SAMPLE_INTERVAL
@@ -224,8 +229,8 @@ export default function CameraWakeSettings() {
       if (!gray) return
       // Seed from the first observed frame (never a stored snapshot) so the
       // score starts ~0 and only real motion registers.
-      if (!bgRef.current) bgRef.current = seedBackground(gray)
-      const s = scoreAndUpdate(gray, bgRef.current, pixelNoise)
+      if (!bgRef.current) bgRef.current = seedDetector(gray)
+      const s = scoreAndUpdate(gray, bgRef.current, pixelNoise).score
       setLiveScore(s)
       setPeakScore((p) => (s > p ? s : p))
       const over = s > threshold
