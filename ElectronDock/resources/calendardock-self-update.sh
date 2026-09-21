@@ -149,7 +149,7 @@ if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ]; then
     echo "WARNING: $KEYRING is not present, so this update is being installed" >&2
     echo "         without verifying who built it. To turn verification on, install" >&2
     echo "         an update keyring: see the 'Signed updates' section of" >&2
-    echo "         /opt/CalendarDock/resources/KIOSK_SETUP.md" >&2
+    echo "         ElectronDock/resources/KIOSK_SETUP.md in the project repository." >&2
   fi
 
   # Package identity and downgrade guard. Cheap, and useful even with no
@@ -219,6 +219,20 @@ if [ -f "$SHIPPED_DPHELPER" ] && ! cmp -s "$SHIPPED_DPHELPER" "$DPHELPER_PATH" 2
   cp "$SHIPPED_DPHELPER" "$DPHELPER_PATH"
   chmod 755 "$DPHELPER_PATH"
   chown root:root "$DPHELPER_PATH"
+fi
+
+# And the Wyze bridge helper, the same way. The app calls this with sudo to
+# start, stop and inspect the bridge container, so that the kiosk user does
+# not need direct access to the Docker daemon socket. The matching sudoers
+# entries are written once by kiosk-bootstrap.sh; this per-update helper
+# never touches /etc/sudoers.d, for the reason given above.
+SHIPPED_WYZEHELPER="/opt/CalendarDock/resources/calendardock-wyze-bridge.sh"
+WYZEHELPER_PATH="/usr/local/bin/calendardock-wyze-bridge"
+if [ -f "$SHIPPED_WYZEHELPER" ] && ! cmp -s "$SHIPPED_WYZEHELPER" "$WYZEHELPER_PATH" 2>/dev/null; then
+  echo "Installing Wyze bridge helper → $WYZEHELPER_PATH"
+  cp "$SHIPPED_WYZEHELPER" "$WYZEHELPER_PATH"
+  chmod 755 "$WYZEHELPER_PATH"
+  chown root:root "$WYZEHELPER_PATH"
 fi
 
 echo "Cleaning up..."

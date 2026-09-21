@@ -133,6 +133,62 @@ ssh -i ~/.ssh/id_ed25519 kiosk@192.168.1.XXX "sudo systemctl status calendardock
 
 ---
 
+## Cameras and Docker
+
+The Wyze bridge runs as a Docker container, but the app does not talk to the
+Docker daemon itself. Provisioning installs a root-owned helper at
+`/usr/local/bin/calendardock-wyze-bridge`, and the kiosk user is granted
+NOPASSWD sudo for exactly five fixed forms of it: `status`, `bindings-ok`,
+`start /tmp/*.env`, `stop` and `remove`. The container name, image, ports and
+flags are constants inside the helper, and the credentials file the app hands
+it is re-read by root and accepted only if every line sets one of
+`WYZE_EMAIL`, `WYZE_PASSWORD`, `API_ID` or `API_KEY`.
+
+Anyone in the `docker` group can ask the daemon to start a container with the
+host filesystem mounted, which is the same thing as being root on the kiosk.
+The kiosk user therefore does not need to be in that group, and should not be.
+
+### Migrating a kiosk that was set up earlier
+
+1. Re-run the bootstrap command from the README (`curl … kiosk-bootstrap.sh`,
+   then `sudo bash /tmp/cd-setup.sh`). It installs the helper, adds the
+   sudoers entries, and then drops the kiosk user from the `docker` group.
+2. Reboot, so the group change takes effect for the logged-in session.
+3. Confirm the group is gone: `id <kiosk-user>` should no longer list
+   `docker`.
+4. Confirm the sudo rules are in place: `sudo -l -U <kiosk-user>` should list
+   the five `calendardock-wyze-bridge` entries.
+5. Open **Settings → Cameras** and check that the bridge still reports as
+   running.
+
+Until step 1 is done, a kiosk keeps working exactly as before: the app notices
+that `sudo -n /usr/local/bin/calendardock-wyze-bridge status` does not succeed
+and falls back to running `docker` directly.
+
+To check the bridge by hand:
+
+```bash
+sudo calendardock-wyze-bridge status     # running | stopped | not-found | docker-unavailable
+sudo calendardock-wyze-bridge stop
+```
+
+---
+
+## Host firewall (optional)
+
+The bootstrap script leaves the host firewall alone unless you run it with
+`CALENDARDOCK_ENABLE_FIREWALL=1`, in which case it installs `ufw`, sets the
+defaults to deny incoming and allow outgoing, allows SSH, and enables it (SSH
+is allowed first so an in-flight session is never cut off). It is off by
+default because a kiosk normally sits behind a home router and enabling a
+firewall remotely is an easy way to lock yourself out. The app's own listeners
+are bound to `127.0.0.1`, so they are not reachable from the LAN with or
+without it. Note that ports published by Docker containers bypass ufw's INPUT
+rules entirely, which is why the bridge's ports are published on `127.0.0.1`
+rather than left to a firewall to protect.
+
+---
+
 ## Signed updates
 
 ### What is verified, and where

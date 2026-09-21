@@ -1,4 +1,5 @@
 import { execFile } from 'child_process'
+import { existsSync } from 'fs'
 import { promisify } from 'util'
 import { mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
@@ -14,7 +15,48 @@ const PORT_BINDINGS = [
   '-p', '127.0.0.1:8888:8888',
 ]
 
+// Root-owned helper installed by kiosk-bootstrap.sh. Talking to the Docker
+// daemon socket directly means full control of the host, so on a provisioned
+// kiosk the app doesn't: it runs this helper through a handful of NOPASSWD
+// sudoers entries, one per fixed subcommand. Kiosks that predate the helper
+// (or desktops where the user is simply in the docker group) fall back to the
+// direct docker CLI below, which behaves exactly as it always has.
+const HELPER = '/usr/local/bin/calendardock-wyze-bridge'
+
+// The helper only accepts an env file under /tmp, because that is what its
+// sudoers entry allows. The service unit doesn't set PrivateTmp, so the file
+// the app writes there is the same file root reads.
+const HELPER_ENV_DIR = '/tmp'
+
 export type BridgeStatus = 'running' | 'stopped' | 'not-found' | 'docker-unavailable'
+
+function isBridgeStatus(value: string): value is BridgeStatus {
+  return value === 'running' || value === 'stopped'
+    || value === 'not-found' || value === 'docker-unavailable'
+}
+
+// Cached only when it succeeded: a kiosk that has the file but was never
+// re-bootstrapped has no sudoers entry for it, and `sudo -n` fails fast there,
+// so re-checking a negative each time costs little and picks the helper up as
+// soon as the operator re-runs the bootstrap.
+let helperUsable = false
+
+async function useHelper(): Promise<boolean> {
+  if (helperUsable) return true
+  if (process.platform !== 'linux') return false
+  if (!existsSync(HELPER)) return false
+  try {
+    await execFileAsync('sudo', ['-n', HELPER, 'status'])
+    helperUsable = true
+    return true
+  } catch {
+    return false
+  }
+}
+
+function helper(...args: string[]): Promise<{ stdout: string; stderr: string }> {
+  return execFileAsync('sudo', ['-n', HELPER, ...args])
+}
 
 /**
  * True when the existing container publishes a port on anything other than
@@ -23,6 +65,17 @@ export type BridgeStatus = 'running' | 'stopped' | 'not-found' | 'docker-unavail
  * parsed, so an unexpected docker output never destroys a working container.
  */
 async function hasNonLoopbackBindings(): Promise<boolean> {
+  if (await useHelper()) {
+    try {
+      await helper('bindings-ok')
+      return false
+    } catch (err: any) {
+      // Exit 1 is the helper's "a port is published somewhere other than
+      // loopback". Anything else means the check itself couldn't run.
+      return err?.code === 1
+    }
+  }
+
   let stdout: string
   try {
     ({ stdout } = await execFileAsync('docker', [
@@ -47,8 +100,45 @@ async function hasNonLoopbackBindings(): Promise<boolean> {
   return false
 }
 
+/** Writes the credentials env file and hands its path to the helper. */
+async function startViaHelper(env: Record<string, string>): Promise<void> {
+  const envDir  = await mkdtemp(join(HELPER_ENV_DIR, 'cd-wyze-'))
+  const envPath = join(envDir, 'bridge.env')
+  try {
+    await writeFile(envPath, envFileBody(env), { mode: 0o600 })
+    await helper('start', envPath)
+  } finally {
+    await rm(envDir, { recursive: true, force: true }).catch(() => { /* ignore */ })
+  }
+}
+
+/**
+ * docker's env-file format is one KEY=VALUE per line with no quoting or
+ * escaping, so a newline in a value would silently become another entry.
+ */
+function envFileBody(env: Record<string, string>): string {
+  const lines: string[] = []
+  for (const [key, value] of Object.entries(env)) {
+    if (/[\r\n]/.test(value)) {
+      throw new Error(`Wyze ${key} contains a line break — remove it and save the credentials again`)
+    }
+    lines.push(`${key}=${value}`)
+  }
+  return lines.join('\n') + '\n'
+}
+
 export const wyzeBridgeService = {
   async checkStatus(): Promise<BridgeStatus> {
+    if (await useHelper()) {
+      try {
+        const { stdout } = await helper('status')
+        const status = stdout.trim()
+        return isBridgeStatus(status) ? status : 'docker-unavailable'
+      } catch {
+        return 'docker-unavailable'
+      }
+    }
+
     try {
       const { stdout } = await execFileAsync('docker', [
         'inspect', '--format={{.State.Running}}', CONTAINER
@@ -65,6 +155,23 @@ export const wyzeBridgeService = {
     let status = await this.checkStatus()
     if (status === 'docker-unavailable') throw new Error('Docker is not installed or not running')
 
+    // mrlt8/wyze-bridge requires API_ID + API_KEY since Wyze deprecated plain
+    // email/password login. Get these from https://developer-api-console.wyze.com/
+    const env: Record<string, string> = {
+      WYZE_EMAIL: email,
+      WYZE_PASSWORD: password,
+    }
+    if (apiId)  env.API_ID  = apiId
+    if (apiKey) env.API_KEY = apiKey
+
+    // The helper does the whole dance itself (reuse, recreate on stale port
+    // bindings, or create fresh), so hand it the credentials and let it decide.
+    if (await useHelper()) {
+      if (status === 'running') return
+      await startViaHelper(env)
+      return
+    }
+
     if (status !== 'not-found' && await hasNonLoopbackBindings()) {
       await this.remove()
       status = 'not-found'
@@ -78,30 +185,12 @@ export const wyzeBridgeService = {
     }
 
     // not-found — create fresh container.
-    // mrlt8/wyze-bridge requires API_ID + API_KEY since Wyze deprecated plain
-    // email/password login. Get these from https://developer-api-console.wyze.com/
-    const env: Record<string, string> = {
-      WYZE_EMAIL: email,
-      WYZE_PASSWORD: password,
-    }
-    if (apiId)  env.API_ID  = apiId
-    if (apiKey) env.API_KEY = apiKey
-
     // Credentials go through an env file rather than -e flags so they stay out
     // of the process argument list, which any local user can read.
     const envDir  = await mkdtemp(join(tmpdir(), 'cd-wyze-'))
     const envPath = join(envDir, 'bridge.env')
     try {
-      // docker's env-file format is one KEY=VALUE per line with no quoting or
-      // escaping, so a newline in a value would silently become another entry.
-      const lines: string[] = []
-      for (const [key, value] of Object.entries(env)) {
-        if (/[\r\n]/.test(value)) {
-          throw new Error(`Wyze ${key} contains a line break — remove it and save the credentials again`)
-        }
-        lines.push(`${key}=${value}`)
-      }
-      await writeFile(envPath, lines.join('\n') + '\n', { mode: 0o600 })
+      await writeFile(envPath, envFileBody(env), { mode: 0o600 })
 
       const args = [
         'run', '-d', '--restart', 'unless-stopped',
@@ -117,12 +206,24 @@ export const wyzeBridgeService = {
   },
 
   async stop(): Promise<void> {
+    if (await useHelper()) {
+      try {
+        await helper('stop')
+      } catch { /* ignore */ }
+      return
+    }
     try {
       await execFileAsync('docker', ['stop', CONTAINER])
     } catch { /* ignore */ }
   },
 
   async remove(): Promise<void> {
+    if (await useHelper()) {
+      try {
+        await helper('remove')
+      } catch { /* ignore */ }
+      return
+    }
     try {
       await execFileAsync('docker', ['rm', '-f', CONTAINER])
     } catch { /* ignore */ }
@@ -133,7 +234,14 @@ export const wyzeBridgeService = {
     if (!email || !password) return
     try {
       let status = await this.checkStatus()
-      if (status !== 'not-found' && status !== 'docker-unavailable' && await hasNonLoopbackBindings()) {
+      if (status === 'docker-unavailable') return
+
+      if (await useHelper()) {
+        if (status !== 'running') await this.start(email, password, apiId, apiKey)
+        return
+      }
+
+      if (status !== 'not-found' && await hasNonLoopbackBindings()) {
         await this.remove()
         status = 'not-found'
       }

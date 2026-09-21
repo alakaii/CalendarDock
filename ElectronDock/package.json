@@ -74,6 +74,10 @@
       {
         "from": "resources/calendardock-display-power.sh",
         "to": "calendardock-display-power.sh"
+      },
+      {
+        "from": "resources/calendardock-wyze-bridge.sh",
+        "to": "calendardock-wyze-bridge.sh"
       }
     ],
     "win": {

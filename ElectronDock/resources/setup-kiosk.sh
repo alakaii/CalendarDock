@@ -100,13 +100,41 @@ cp "$(dirname "$0")/calendardock-self-update.sh" /usr/local/bin/calendardock-sel
 chmod 755 /usr/local/bin/calendardock-self-update
 chown root:root /usr/local/bin/calendardock-self-update
 
-# Sudoers rule: kiosk user may run ONLY this script as root, no password.
-# The script itself enforces that the .deb path is under /tmp.
+# Wyze bridge helper. The bridge runs in a Docker container, and talking to
+# the Docker daemon socket is equivalent to root on the host, so the kiosk
+# user drives the container through this root-owned helper instead of being
+# put in the `docker` group.
+if [ -f "$(dirname "$0")/calendardock-wyze-bridge.sh" ]; then
+  cp "$(dirname "$0")/calendardock-wyze-bridge.sh" /usr/local/bin/calendardock-wyze-bridge
+  chmod 755 /usr/local/bin/calendardock-wyze-bridge
+  chown root:root /usr/local/bin/calendardock-wyze-bridge
+  echo "    Wyze bridge helper installed."
+fi
+
+# Sudoers rule: kiosk user may run ONLY these helpers as root, no password.
+# The self-update script itself enforces that the .deb path is under /tmp, and
+# the bridge helper accepts one fixed word per operation.
+#
+# Written to a temp file in the same directory and validated with `visudo -cf`
+# before being moved into place, so a typo can never leave the operator
+# without sudo. The temp name starts with a dot, and sudo ignores files in
+# /etc/sudoers.d whose names contain a dot, so it is inert while it exists.
 SUDOERS_KIOSK="/etc/sudoers.d/calendardock-kiosk-update"
-cat > "$SUDOERS_KIOSK" << EOF
+SUDOERS_TMP="$(mktemp /etc/sudoers.d/.calendardock-kiosk-update.XXXXXX)"
+cat > "$SUDOERS_TMP" << EOF
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /tmp/*.deb
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /tmp/*.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
 EOF
-chmod 440 "$SUDOERS_KIOSK"
+chmod 440 "$SUDOERS_TMP"
+if visudo -cf "$SUDOERS_TMP" >/dev/null; then
+  mv "$SUDOERS_TMP" "$SUDOERS_KIOSK"
+  chmod 440 "$SUDOERS_KIOSK"
+  chown root:root "$SUDOERS_KIOSK"
+else
+  rm -f "$SUDOERS_TMP"
+  echo "ERROR: generated sudoers file did not validate; left $SUDOERS_KIOSK alone." >&2
+  exit 1
+fi
 echo "    Self-update helper installed."
 
 # Update signing keyring. The helper verifies every package against

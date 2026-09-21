@@ -34,17 +34,6 @@ apt-get install -y --no-install-recommends ffmpeg curl ca-certificates jq
 
 echo "==> Using kiosk user: $KIOSK_USER (uid $KIOSK_UID)"
 
-# ── Docker access for the Wyze bridge ─────────────────────────────────────────
-# The Wyze Bridge runs in a Docker container the app launches via the docker
-# CLI. The CLI talks to /var/run/docker.sock which is owned by root:docker, so
-# the kiosk user has to be in the `docker` group to issue any commands. We
-# only add to a group that already exists — installing Docker itself is left
-# to the operator, since not every kiosk needs Wyze.
-if getent group docker >/dev/null && ! id -nG "$KIOSK_USER" | grep -qw docker; then
-  echo "==> Adding $KIOSK_USER to docker group (Wyze bridge access)..."
-  usermod -aG docker "$KIOSK_USER"
-fi
-
 # ── Disable screensaver / DPMS for kiosk user ─────────────────────────────────
 echo "==> Disabling screensaver / DPMS for $KIOSK_USER..."
 sudo -u "$KIOSK_USER" mkdir -p "/home/$KIOSK_USER/.config/autostart"
@@ -213,7 +202,7 @@ if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ]; then
     echo "WARNING: $KEYRING is not present, so this update is being installed" >&2
     echo "         without verifying who built it. To turn verification on, install" >&2
     echo "         an update keyring: see the 'Signed updates' section of" >&2
-    echo "         /opt/CalendarDock/resources/KIOSK_SETUP.md" >&2
+    echo "         ElectronDock/resources/KIOSK_SETUP.md in the project repository." >&2
   fi
 
   # Package identity and downgrade guard. Cheap, and useful even with no
@@ -283,6 +272,20 @@ if [ -f "$SHIPPED_DPHELPER" ] && ! cmp -s "$SHIPPED_DPHELPER" "$DPHELPER_PATH" 2
   cp "$SHIPPED_DPHELPER" "$DPHELPER_PATH"
   chmod 755 "$DPHELPER_PATH"
   chown root:root "$DPHELPER_PATH"
+fi
+
+# And the Wyze bridge helper, the same way. The app calls this with sudo to
+# start, stop and inspect the bridge container, so that the kiosk user does
+# not need direct access to the Docker daemon socket. The matching sudoers
+# entries are written once by kiosk-bootstrap.sh; this per-update helper
+# never touches /etc/sudoers.d, for the reason given above.
+SHIPPED_WYZEHELPER="/opt/CalendarDock/resources/calendardock-wyze-bridge.sh"
+WYZEHELPER_PATH="/usr/local/bin/calendardock-wyze-bridge"
+if [ -f "$SHIPPED_WYZEHELPER" ] && ! cmp -s "$SHIPPED_WYZEHELPER" "$WYZEHELPER_PATH" 2>/dev/null; then
+  echo "Installing Wyze bridge helper → $WYZEHELPER_PATH"
+  cp "$SHIPPED_WYZEHELPER" "$WYZEHELPER_PATH"
+  chmod 755 "$WYZEHELPER_PATH"
+  chown root:root "$WYZEHELPER_PATH"
 fi
 
 echo "Cleaning up..."
@@ -357,6 +360,299 @@ HELPER
 chmod 755 /usr/local/bin/calendardock-self-update
 chown root:root /usr/local/bin/calendardock-self-update
 
+# ── Wyze bridge helper ────────────────────────────────────────────────────────
+# The bridge runs in a Docker container. Talking to the Docker daemon socket
+# is equivalent to root on the host, so the kiosk user is not given that
+# access: it drives the container through this root-owned helper instead,
+# with one NOPASSWD sudoers entry per fixed subcommand (below).
+#
+# Prefer the copy shipped in the installed package when there is one; on a
+# first bootstrap the package is not on disk yet, so fall back to the copy
+# embedded here. calendardock-self-update refreshes it after every update.
+echo "==> Installing Wyze bridge helper..."
+WYZE_HELPER_PATH="/usr/local/bin/calendardock-wyze-bridge"
+SHIPPED_WYZE_HELPER="/opt/CalendarDock/resources/calendardock-wyze-bridge.sh"
+if [ -f "$SHIPPED_WYZE_HELPER" ]; then
+  cp "$SHIPPED_WYZE_HELPER" "$WYZE_HELPER_PATH"
+else
+  cat > "$WYZE_HELPER_PATH" << 'WYZEHELPER'
+#!/bin/bash
+# CalendarDock kiosk helper for the Wyze bridge container.
+#
+# Invoked from the running app (which is non-root) via:
+#   sudo /usr/local/bin/calendardock-wyze-bridge status
+#   sudo /usr/local/bin/calendardock-wyze-bridge bindings-ok
+#   sudo /usr/local/bin/calendardock-wyze-bridge start /tmp/<dir>/bridge.env
+#   sudo /usr/local/bin/calendardock-wyze-bridge stop
+#   sudo /usr/local/bin/calendardock-wyze-bridge remove
+#
+# The kiosk user is granted NOPASSWD sudo for exactly those five forms
+# (see /etc/sudoers.d/calendardock-kiosk-update). Talking to the Docker
+# daemon socket is equivalent to full control of the host, so the kiosk
+# user is not in the `docker` group; it drives the container through this
+# script instead, which accepts one fixed word per operation and builds
+# every docker command line from the constants below.
+#
+# The container name, image, ports and flags are constants here. No
+# argument from the caller is ever placed in a docker flag position; the
+# only value the caller supplies is the path of an env file, and that file
+# is validated key by key before root hands it to docker.
+#
+# Exit codes:
+#   1  usage: missing or unknown subcommand
+#   2  env file path not accepted
+#   3  env file rejected (too large, or an unexpected line)
+#   4  docker is unavailable
+#   5  a docker command failed
+
+set -uo pipefail
+
+CONTAINER="wyze-bridge"
+IMAGE="mrlt8/wyze-bridge:latest"
+
+# The bridge is reachable from this machine only; nothing on the LAN should
+# be able to pull the camera streams off a kiosk.
+PORT_BINDINGS=("-p" "127.0.0.1:8554:8554" "-p" "127.0.0.1:8888:8888")
+
+# The env file is four short KEY=VALUE lines. Anything near this cap is not
+# one of ours.
+MAX_ENV_BYTES=$((64 * 1024))
+
+# The bridge image reads a long list of environment variables. Only these
+# four are credentials the app owns, so only these four are accepted: the
+# caller must not be able to reconfigure the container through its env file.
+ENV_KEYS="WYZE_EMAIL WYZE_PASSWORD API_ID API_KEY"
+
+DOCKER=""
+if [ -x /usr/bin/docker ]; then
+  DOCKER="/usr/bin/docker"
+else
+  DOCKER="$(command -v docker 2>/dev/null || true)"
+fi
+
+WORK=""
+cleanup_work() {
+  if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+    rm -rf "$WORK"
+  fi
+}
+trap cleanup_work EXIT
+
+usage() {
+  echo "Usage: $(basename "$0") status|bindings-ok|start <envfile>|stop|remove" >&2
+}
+
+# ── Container state ──────────────────────────────────────────────────────────
+# Prints exactly one of: running | stopped | not-found | docker-unavailable
+bridge_status() {
+  if [ -z "$DOCKER" ]; then
+    echo "docker-unavailable"
+    return 0
+  fi
+  out=$("$DOCKER" inspect "--format={{.State.Running}}" "$CONTAINER" 2>&1)
+  if [ $? -eq 0 ]; then
+    if [ "$(echo "$out" | tr -d '[:space:]')" = "true" ]; then
+      echo "running"
+    else
+      echo "stopped"
+    fi
+    return 0
+  fi
+  case "$out" in
+    *"No such object"*) echo "not-found" ;;
+    *) echo "docker-unavailable" ;;
+  esac
+  return 0
+}
+
+# ── Published port bindings ──────────────────────────────────────────────────
+# Reads `ip=<HostIp>` lines on stdin and returns 0 only when every one of
+# them is 127.0.0.1. No lines at all means the container publishes nothing,
+# which is treated as fine: nothing is exposed, so there is nothing to
+# recreate the container for.
+#
+# The `ip=` prefix keeps an empty HostIp visible as its own line (an empty
+# HostIp means "every address", so it has to fail rather than vanish).
+hostips_all_loopback() {
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -z "$line" ] && continue
+    if [ "$line" != "ip=127.0.0.1" ]; then
+      return 1
+    fi
+  done
+  return 0
+}
+
+# Returns 0 when the existing container publishes every port on 127.0.0.1
+# only. When the bindings cannot be read or the template prints nothing
+# usable it also returns 0, so unexpected docker output never causes a
+# working container to be torn down.
+bindings_ok() {
+  if [ -z "$DOCKER" ]; then
+    return 0
+  fi
+  out=$("$DOCKER" inspect --format \
+    '{{range $p, $conf := .HostConfig.PortBindings}}{{range $conf}}ip={{.HostIp}}{{"\n"}}{{end}}{{end}}' \
+    "$CONTAINER" 2>/dev/null) || return 0
+  printf '%s\n' "$out" | hostips_all_loopback
+}
+
+# ── Env file validation ──────────────────────────────────────────────────────
+# validate_env_file <src> <dest>
+#
+# The env file is written by the unprivileged app, so root re-reads it here
+# rather than trusting it: the whole file is rejected unless every non-blank
+# line is KEY=VALUE with KEY in the allowlist above. Values are copied
+# through byte for byte (they may contain `=` or spaces), and a trailing CR
+# is stripped so a file that somehow arrives with CRLF endings does not put
+# a stray CR at the end of a password. Nothing from the file is ever echoed.
+validate_env_file() {
+  src="$1"
+  dest="$2"
+
+  size=$(stat -c %s "$src" 2>/dev/null)
+  if [ -z "$size" ]; then
+    echo "ERROR: cannot read env file" >&2
+    return 1
+  fi
+  if [ "$size" -gt "$MAX_ENV_BYTES" ]; then
+    echo "ERROR: env file is larger than the ${MAX_ENV_BYTES}-byte cap." >&2
+    return 1
+  fi
+
+  : > "$dest" || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    [ -z "$line" ] && continue
+    case "$line" in
+      *=*) ;;
+      *)
+        echo "ERROR: env file has a line that is not KEY=VALUE." >&2
+        return 1
+        ;;
+    esac
+    key="${line%%=*}"
+    ok=0
+    for allowed in $ENV_KEYS; do
+      if [ "$key" = "$allowed" ]; then ok=1; break; fi
+    done
+    if [ "$ok" -ne 1 ]; then
+      echo "ERROR: env file sets an unexpected key." >&2
+      return 1
+    fi
+    printf '%s\n' "$line" >> "$dest"
+  done < <(head -c "$MAX_ENV_BYTES" "$src")
+  return 0
+}
+
+# ── Subcommands ──────────────────────────────────────────────────────────────
+CMD="${1:-}"
+
+case "$CMD" in
+  status)
+    [ $# -eq 1 ] || { usage; exit 1; }
+    bridge_status
+    exit 0
+    ;;
+
+  bindings-ok)
+    [ $# -eq 1 ] || { usage; exit 1; }
+    if bindings_ok; then exit 0; else exit 1; fi
+    ;;
+
+  stop)
+    [ $# -eq 1 ] || { usage; exit 1; }
+    [ -n "$DOCKER" ] || exit 4
+    "$DOCKER" stop "$CONTAINER" >/dev/null 2>&1 || exit 5
+    exit 0
+    ;;
+
+  remove)
+    [ $# -eq 1 ] || { usage; exit 1; }
+    [ -n "$DOCKER" ] || exit 4
+    "$DOCKER" rm -f "$CONTAINER" >/dev/null 2>&1 || exit 5
+    exit 0
+    ;;
+
+  start)
+    [ $# -eq 2 ] || { usage; exit 1; }
+    ENVFILE="$2"
+    case "$ENVFILE" in
+      *..*)
+        echo "ERROR: env file path may not contain '..'" >&2
+        exit 2
+        ;;
+    esac
+    case "$ENVFILE" in
+      /tmp/*.env) ;;
+      *)
+        echo "ERROR: env file must be /tmp/*.env" >&2
+        exit 2
+        ;;
+    esac
+    if [ ! -f "$ENVFILE" ]; then
+      echo "ERROR: env file not found" >&2
+      exit 2
+    fi
+    [ -n "$DOCKER" ] || exit 4
+    ;;
+
+  *)
+    usage
+    exit 1
+    ;;
+esac
+
+# From here on: start.
+STATUS="$(bridge_status)"
+if [ "$STATUS" = "docker-unavailable" ]; then
+  exit 4
+fi
+if [ "$STATUS" = "running" ]; then
+  exit 0
+fi
+
+if [ "$STATUS" = "stopped" ] && bindings_ok; then
+  "$DOCKER" start "$CONTAINER" >/dev/null 2>&1 || exit 5
+  exit 0
+fi
+
+# Private root-owned copy of the credentials. The app's file lives in a
+# directory the kiosk user owns and could be swapped between two reads, so
+# root reads it exactly once, into here, and docker only ever sees this copy.
+WORK=$(mktemp -d /run/calendardock-wyze.XXXXXX 2>/dev/null) \
+  || WORK=$(mktemp -d /var/tmp/calendardock-wyze.XXXXXX)
+if [ -z "$WORK" ] || [ ! -d "$WORK" ]; then
+  echo "ERROR: could not create a working directory." >&2
+  exit 3
+fi
+chmod 700 "$WORK"
+
+ENV_COPY="$WORK/bridge.env"
+if ! validate_env_file "$ENVFILE" "$ENV_COPY"; then
+  exit 3
+fi
+chmod 600 "$ENV_COPY"
+
+# Either there is no container, or the one that exists publishes a port on
+# something other than 127.0.0.1 and has to be replaced. The credentials were
+# validated above first, so a rejected env file never costs a working bridge.
+if [ "$STATUS" != "not-found" ]; then
+  "$DOCKER" rm -f "$CONTAINER" >/dev/null 2>&1 || true
+fi
+
+"$DOCKER" run -d --restart unless-stopped \
+  "${PORT_BINDINGS[@]}" \
+  --env-file "$ENV_COPY" \
+  --name "$CONTAINER" "$IMAGE" >/dev/null 2>&1 || exit 5
+
+exit 0
+WYZEHELPER
+fi
+chmod 755 "$WYZE_HELPER_PATH"
+chown root:root "$WYZE_HELPER_PATH"
+
 # ── Update signing keyring ────────────────────────────────────────────────────
 # The helper verifies each package against /etc/calendardock/update-keyring.gpg
 # when that file exists. This bootstrap is usually run as
@@ -384,11 +680,62 @@ else
 fi
 
 # ── Sudoers rule: kiosk user can run ONLY the helpers, no password ────────────
+# Written to a temp file in the same directory and validated with `visudo -cf`
+# before it is moved into place, so a typo can never leave the operator
+# without sudo. The temp name starts with a dot, and sudo ignores files in
+# /etc/sudoers.d whose names contain a dot, so it is inert while it exists.
+echo "==> Installing sudoers rule..."
 SUDOERS_KIOSK="/etc/sudoers.d/calendardock-kiosk-update"
-cat > "$SUDOERS_KIOSK" << EOF
+SUDOERS_TMP="$(mktemp /etc/sudoers.d/.calendardock-kiosk-update.XXXXXX)"
+cat > "$SUDOERS_TMP" << EOF
 $KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /tmp/*.deb, /usr/local/bin/calendardock-display-power on, /usr/local/bin/calendardock-display-power off
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /tmp/*.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
 EOF
-chmod 440 "$SUDOERS_KIOSK"
+chmod 440 "$SUDOERS_TMP"
+if visudo -cf "$SUDOERS_TMP" >/dev/null; then
+  mv "$SUDOERS_TMP" "$SUDOERS_KIOSK"
+  chmod 440 "$SUDOERS_KIOSK"
+  chown root:root "$SUDOERS_KIOSK"
+else
+  rm -f "$SUDOERS_TMP"
+  echo "ERROR: generated sudoers file did not validate; left $SUDOERS_KIOSK alone." >&2
+  exit 1
+fi
+
+# ── Docker group ──────────────────────────────────────────────────────────────
+# Members of the `docker` group can ask the daemon to run a container with the
+# host filesystem mounted, which is the same thing as being root. Now that the
+# helper and its sudoers entries are in place the kiosk user no longer needs
+# that group for the Wyze bridge, so take it back out if an earlier bootstrap
+# put it there.
+if getent group docker >/dev/null && id -nG "$KIOSK_USER" | grep -qw docker; then
+  echo "==> Removing $KIOSK_USER from the docker group..."
+  if gpasswd -d "$KIOSK_USER" docker >/dev/null; then
+    echo "    The bridge is driven through /usr/local/bin/calendardock-wyze-bridge now."
+    echo "    Log out and back in (or reboot) for the group change to take effect."
+  else
+    echo "    WARNING: could not remove $KIOSK_USER from the docker group." >&2
+  fi
+fi
+
+# ── Host firewall (opt in) ────────────────────────────────────────────────────
+# Off by default: a kiosk usually sits behind a home router, and turning a
+# firewall on over SSH is a good way to lock yourself out. Run the bootstrap
+# with CALENDARDOCK_ENABLE_FIREWALL=1 to set one up. SSH is allowed before
+# the firewall is enabled, so an in-flight session survives.
+if [ "${CALENDARDOCK_ENABLE_FIREWALL:-}" = "1" ]; then
+  echo "==> Configuring host firewall (ufw)..."
+  apt-get install -y --no-install-recommends ufw
+  ufw default deny incoming
+  ufw default allow outgoing
+  if ufw app info OpenSSH >/dev/null 2>&1; then
+    ufw allow OpenSSH
+  else
+    ufw allow 22/tcp
+  fi
+  ufw --force enable
+  ufw status verbose || true
+fi
 
 # ── Systemd service ───────────────────────────────────────────────────────────
 echo "==> Installing systemd service..."
@@ -399,6 +746,10 @@ After=graphical.target network-online.target
 Wants=network-online.target
 
 [Service]
+# No ProtectSystem / NoNewPrivileges / ProtectHome here on purpose: the app's
+# sudo helpers (self-update, which runs dpkg, plus display-power and the Wyze
+# bridge helper) execute inside this unit's namespace and those directives
+# would block them.
 Type=simple
 User=$KIOSK_USER
 Environment=XDG_RUNTIME_DIR=/run/user/$KIOSK_UID

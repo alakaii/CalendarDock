@@ -194,6 +194,7 @@ CalendarDock doesn't talk to Wyze directly — it talks to a local [`mrlt8/docke
 1. Install Docker.
 2. In **Settings → Cameras**, enter your Wyze account email + password and a hostname (defaults to `localhost`).
 3. The app will pull and start the `mrlt8/wyze-bridge` container automatically. It is created with `--restart unless-stopped` and keeps running after CalendarDock exits (and comes back after a reboot); stop or remove it from **Settings → Cameras** or with `docker stop wyze-bridge`. The bridge's ports (8554, 8888) are published on `127.0.0.1` only, so the streams are reachable from the dock machine and not from the rest of the network.
+4. On a provisioned kiosk the app does not run `docker` itself: it drives the container through the root-owned `/usr/local/bin/calendardock-wyze-bridge` helper via a few fixed NOPASSWD sudo entries, so the kiosk user needs no access to the Docker daemon socket (see **Cameras and Docker** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md)).
 
 ### Sprinklers (Rachio)
 
@@ -277,7 +278,7 @@ A few things in `kiosk-bootstrap.sh` and `calendardock.service` look strange at 
 
 - The systemd service runs as the **autologin user** (the one who owns the active Wayland session), not a dedicated `kiosk` user. Without an active session you have no display.
 - `--ozone-platform=wayland --enable-features=UseOzonePlatform` is required, otherwise Electron picks X11 and dies (no `DISPLAY` for systemd-launched processes).
-- `--password-store=basic` is required for `safeStorage` to behave consistently — the default gnome_libsecret backend is unreliable when no keyring is unlocked.
+- `--password-store=gnome-libsecret` is what the provisioning scripts set, and it's required for `safeStorage` to decrypt stored OAuth tokens under systemd; with `basic`, Electron reports encryption as unavailable unless the app opts into plaintext. It does mean the login keyring has to auto-unlock (blank keyring password), since GDM autologin can't unlock it.
 - Snap-confined Firefox can't be reliably launched via `xdg-open` from a systemd service, so OAuth flows spawn `/snap/bin/firefox` (or other browser paths) directly.
 
 The original `ElectronDock/deploy.sh` (build-on-dev, scp-to-kiosk) is preserved for one-off or air-gapped installs but isn't the recommended path anymore.
