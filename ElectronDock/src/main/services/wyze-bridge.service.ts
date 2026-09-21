@@ -146,7 +146,10 @@ export const wyzeBridgeService = {
       return stdout.trim() === 'true' ? 'running' : 'stopped'
     } catch (err: any) {
       if (err.code === 'ENOENT') return 'docker-unavailable'
-      if (err.stderr?.includes('No such object')) return 'not-found'
+      // Docker changed the capitalisation of this message ("No such object"
+      // before v29, "no such object" since), so match it case-insensitively.
+      // Missing it reads as docker-unavailable and the bridge never gets created.
+      if (/no such (object|container)/i.test(String(err.stderr ?? ''))) return 'not-found'
       return 'docker-unavailable'
     }
   },

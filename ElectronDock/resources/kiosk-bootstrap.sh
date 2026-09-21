@@ -458,8 +458,10 @@ bridge_status() {
     fi
     return 0
   fi
-  case "$out" in
-    *"No such object"*) echo "not-found" ;;
+  # Docker changed the capitalisation of this message in v29, so compare in
+  # lower case. Missing it would read as docker-unavailable.
+  case "$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')" in
+    *"no such object"*|*"no such container"*) echo "not-found" ;;
     *) echo "docker-unavailable" ;;
   esac
   return 0
