@@ -5,12 +5,84 @@
 #
 # The kiosk user is granted NOPASSWD sudo for this exact path
 # (see setup-kiosk.sh).
+#
+# The app downloads the package (and, when the release carries one, a
+# detached signature at <path-to-deb>.sig) into a private directory under
+# /tmp. This script runs as root, so it never trusts those files in place:
+# it copies them into a root-owned working directory and does every check
+# and the install against that copy.
+#
+# Exit codes:
+#   1  missing or unusable .deb path
+#   2  .deb path outside /tmp
+#   3  signature required but missing
+#   4  signature did not verify
+#   5  wrong package name, or a downgrade
+#   6  package larger than the accepted cap
 
 set -uo pipefail
 
 DEB="${1:-}"
 
-if [ -z "$DEB" ] || [ ! -f "$DEB" ]; then
+# Trust anchor. Root-owned, mode 0644, in a root-owned 0755 directory, so the
+# kiosk user cannot add a key of its own. When this file is absent the kiosk
+# has not been given a key yet and updates install unverified (with a warning)
+# so that existing kiosks keep working.
+KEYRING="/etc/calendardock/update-keyring.gpg"
+
+# electron-builder derives the Debian package name from the "name" field in
+# ElectronDock/package.json. No linux.packageName / deb.packageName override
+# is set, so it is this.
+PACKAGE_NAME="calendardock"
+
+# Our .deb is around 100 MB. Anything far past that is not one of ours.
+MAX_DEB_BYTES=$((600 * 1024 * 1024))
+
+WORK=""
+cleanup_work() {
+  if [ -n "$WORK" ] && [ -d "$WORK" ]; then
+    rm -rf "$WORK"
+  fi
+}
+trap cleanup_work EXIT
+
+# Verify a detached OpenPGP signature over a package.
+#   verify_deb_signature <keyring> <deb> <sig> <gnupghome>
+# Returns 0 when the signature is good, 3 when there is no signature to
+# check, 4 when verification fails for any reason.
+#
+# gpgv is part of the Debian/Ubuntu base system (apt depends on it), so this
+# needs nothing installed on the kiosk. gpgv treats a --keyring argument with
+# no slash in it as relative to its home directory, so the caller always
+# passes an absolute path. GNUPGHOME points at a fresh empty directory so no
+# user configuration, keyring or trustdb is consulted.
+verify_deb_signature() {
+  keyring="$1"
+  deb="$2"
+  sig="$3"
+  gnupghome="$4"
+
+  if [ ! -s "$sig" ]; then
+    echo "ERROR: this release has no detached signature; refusing to install." >&2
+    return 3
+  fi
+  if [ ! -s "$keyring" ]; then
+    echo "ERROR: keyring $keyring is missing or empty." >&2
+    return 4
+  fi
+
+  mkdir -p "$gnupghome" || return 4
+  chmod 700 "$gnupghome" || return 4
+
+  if GNUPGHOME="$gnupghome" gpgv --keyring "$keyring" "$sig" "$deb"; then
+    return 0
+  fi
+
+  echo "ERROR: signature does not verify against $keyring; refusing to install." >&2
+  return 4
+}
+
+if [ -z "$DEB" ]; then
   echo "ERROR: missing or invalid .deb path: '$DEB'" >&2
   exit 1
 fi
@@ -24,21 +96,81 @@ case "$DEB" in
     ;;
 esac
 
-# ── Self-propagate improvements to this helper script ────────────────────────
-# /usr/local/bin/calendardock-self-update lives outside the deb's file list,
-# so an updated helper inside the freshly-installed package never reaches its
-# install location on its own. Re-exec into the shipped copy when it differs
-# from what's running, so future fixes to the restart logic propagate the
-# moment a new build lands. Skip on first install (file may not exist yet).
-SHIPPED_HELPER="/opt/CalendarDock/resources/calendardock-self-update.sh"
-SELF_PATH="/usr/local/bin/calendardock-self-update"
-if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ] && [ -f "$SHIPPED_HELPER" ] \
-   && ! cmp -s "$SHIPPED_HELPER" "$SELF_PATH" 2>/dev/null; then
-  : # We'll do the self-update *after* dpkg lays down the new shipped copy
-fi
+# ── Prepare and verify (skipped on the post-install re-exec, see below) ───────
+# When this script re-executes into a newer copy of itself, the package has
+# already been installed by the first run. The second run only finishes the
+# restart phase, so it must not verify or install again.
+if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ]; then
 
-echo "Installing $DEB..."
-dpkg -i "$DEB"
+  if [ ! -f "$DEB" ]; then
+    echo "ERROR: missing or invalid .deb path: '$DEB'" >&2
+    exit 1
+  fi
+
+  DEB_SIZE=$(stat -c %s "$DEB" 2>/dev/null || echo 0)
+  if [ "$DEB_SIZE" -le 0 ] || [ "$DEB_SIZE" -gt "$MAX_DEB_BYTES" ]; then
+    echo "ERROR: package size $DEB_SIZE is empty or over the ${MAX_DEB_BYTES}-byte cap." >&2
+    exit 6
+  fi
+
+  # Private root-owned working directory. /var/tmp is on disk, so a package
+  # of around 100 MB does not compete with RAM the way it would on the /run
+  # tmpfs of a small kiosk PC; /run is the fallback if /var/tmp is unusable.
+  WORK=$(mktemp -d /var/tmp/calendardock-update.XXXXXX 2>/dev/null) \
+    || WORK=$(mktemp -d /run/calendardock-update.XXXXXX)
+  if [ -z "$WORK" ] || [ ! -d "$WORK" ]; then
+    echo "ERROR: could not create a working directory." >&2
+    exit 1
+  fi
+  chmod 700 "$WORK"
+
+  # Copy the bytes once into the root-owned directory. The source path and
+  # its parent belong to the kiosk user, so it may be a symlink or may be
+  # replaced between two reads. `[ -f ]` above follows symlinks, which is
+  # fine here: nothing downstream reads the source again, and the copy is
+  # what gets verified and installed. From this point on only $WORK is used.
+  if ! cat "$DEB" > "$WORK/update.deb"; then
+    echo "ERROR: could not read package at $DEB" >&2
+    exit 1
+  fi
+  if [ -f "$DEB.sig" ]; then
+    cat "$DEB.sig" > "$WORK/update.deb.sig" 2>/dev/null || true
+  fi
+
+  if [ -f "$KEYRING" ]; then
+    echo "Verifying package signature..."
+    verify_deb_signature "$KEYRING" "$WORK/update.deb" "$WORK/update.deb.sig" "$WORK/gnupg"
+    VERIFY_RC=$?
+    if [ "$VERIFY_RC" -ne 0 ]; then
+      exit "$VERIFY_RC"
+    fi
+    echo "Signature OK."
+  else
+    echo "WARNING: $KEYRING is not present, so this update is being installed" >&2
+    echo "         without verifying who built it. To turn verification on, install" >&2
+    echo "         an update keyring: see the 'Signed updates' section of" >&2
+    echo "         /opt/CalendarDock/resources/KIOSK_SETUP.md" >&2
+  fi
+
+  # Package identity and downgrade guard. Cheap, and useful even with no
+  # keyring installed, so it always runs.
+  PKG_FIELDS=$(dpkg-deb -f "$WORK/update.deb" Package Version 2>/dev/null)
+  NEW_PKG=$(echo "$PKG_FIELDS" | awk -F': ' '/^Package:/ { print $2 }')
+  NEW_VER=$(echo "$PKG_FIELDS" | awk -F': ' '/^Version:/ { print $2 }')
+  if [ "$NEW_PKG" != "$PACKAGE_NAME" ]; then
+    echo "ERROR: package is '$NEW_PKG', expected '$PACKAGE_NAME'." >&2
+    exit 5
+  fi
+  INSTALLED_VER=$(dpkg-query -W -f='${Version}' "$PACKAGE_NAME" 2>/dev/null || true)
+  if [ -n "$INSTALLED_VER" ] && [ -n "$NEW_VER" ] \
+     && dpkg --compare-versions "$NEW_VER" lt "$INSTALLED_VER"; then
+    echo "ERROR: refusing to move from $INSTALLED_VER back to $NEW_VER." >&2
+    exit 5
+  fi
+
+  echo "Installing $DEB ($NEW_PKG $NEW_VER)..."
+  dpkg -i "$WORK/update.deb"
+fi
 
 # Re-assert chrome-sandbox SUID after every install — package post-install
 # isn't reliable on Ubuntu and Electron crashes without it.
@@ -47,8 +179,15 @@ if [ -f /opt/CalendarDock/chrome-sandbox ]; then
   chmod 4755     /opt/CalendarDock/chrome-sandbox
 fi
 
-# Self-update the helper from the package we just installed, so the next
-# self-update run uses any improvements shipped in this release.
+# ── Self-propagate improvements to this helper script ────────────────────────
+# /usr/local/bin/calendardock-self-update lives outside the deb's file list,
+# so an updated helper inside the freshly-installed package never reaches its
+# install location on its own. Re-exec into the shipped copy when it differs
+# from what's running, so future fixes to the restart logic propagate the
+# moment a new build lands. The re-exec'd run skips verify + install (the
+# package is already on disk) and only finishes the restart phase.
+SHIPPED_HELPER="/opt/CalendarDock/resources/calendardock-self-update.sh"
+SELF_PATH="/usr/local/bin/calendardock-self-update"
 if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ] && [ -f "$SHIPPED_HELPER" ] \
    && ! cmp -s "$SHIPPED_HELPER" "$SELF_PATH" 2>/dev/null; then
   echo "Helper script changed — copying $SHIPPED_HELPER → $SELF_PATH"
@@ -56,6 +195,10 @@ if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ] && [ -f "$SHIPPED_HELPER" ] \
   chmod 755         "$SELF_PATH"
   chown root:root   "$SELF_PATH"
   echo "Re-executing into updated helper for the restart phase..."
+  # exec replaces this process, so the EXIT trap never fires: drop the
+  # working directory here instead of leaking it.
+  cleanup_work
+  WORK=""
   CALENDARDOCK_HELPER_REEXEC=1 exec "$SELF_PATH" "$DEB"
 fi
 
@@ -79,7 +222,7 @@ if [ -f "$SHIPPED_DPHELPER" ] && ! cmp -s "$SHIPPED_DPHELPER" "$DPHELPER_PATH" 2
 fi
 
 echo "Cleaning up..."
-rm -f "$DEB"
+rm -f "$DEB" "$DEB.sig"
 
 # We can't `systemctl stop calendardock` directly from this script: the app
 # spawned us (via sudo), so we live inside calendardock's cgroup. Stopping

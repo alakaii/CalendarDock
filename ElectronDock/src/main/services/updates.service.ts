@@ -1,6 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { spawn } from 'child_process'
-import { createWriteStream, promises as fsp } from 'fs'
+import { createWriteStream, existsSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { pipeline } from 'stream/promises'
@@ -22,6 +22,18 @@ const ASSET_NAME_RE = /^[A-Za-z0-9._+-]+\.deb$/
 
 /** Upper bound on a downloaded package. Our .deb is ~100 MB. */
 const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
+
+/**
+ * Trust anchor for update signatures, owned by root. When it exists the root
+ * helper refuses to install a package without a valid detached signature, so
+ * the app must not offer a release that has none. The app itself never
+ * verifies anything: the helper is the enforcement point, and this process
+ * runs as the unprivileged kiosk user.
+ */
+const KEYRING_PATH = '/etc/calendardock/update-keyring.gpg'
+
+/** A detached signature is tiny; a huge one is not ours. */
+const MAX_SIGNATURE_BYTES = 64 * 1024
 
 type Schedule = {
   enabled: boolean
@@ -94,14 +106,14 @@ function buildNumber(version: string): number | null {
 }
 
 /**
- * An asset is only usable if it is a plainly-named .deb served from this
- * project's own release downloads over https.
+ * True when a download URL points at this project's own release downloads
+ * over https. Shared by every kind of asset we accept; the name rules are
+ * separate and specific to each kind.
  */
-function isOwnDebAsset(asset: ReleaseAsset): boolean {
-  if (!ASSET_NAME_RE.test(asset.name)) return false
+function isOwnReleaseUrl(downloadUrl: string): boolean {
   let url: URL
   try {
-    url = new URL(asset.browser_download_url)
+    url = new URL(downloadUrl)
   } catch {
     return false
   }
@@ -110,6 +122,37 @@ function isOwnDebAsset(asset: ReleaseAsset): boolean {
     url.host === 'github.com' &&
     url.pathname.startsWith(ASSET_PATH_PREFIX)
   )
+}
+
+/**
+ * An asset is only usable if it is a plainly-named .deb served from this
+ * project's own release downloads over https.
+ */
+function isOwnDebAsset(asset: ReleaseAsset): boolean {
+  return ASSET_NAME_RE.test(asset.name) && isOwnReleaseUrl(asset.browser_download_url)
+}
+
+/**
+ * The detached signature for a package asset named N is published on the same
+ * release as exactly "N.sig" (binary) or "N.asc" (armored). Anything else,
+ * or an asset served from elsewhere, is ignored.
+ */
+function pickSignatureAsset(release: Release, debAsset: ReleaseAsset): ReleaseAsset | null {
+  const wanted = [`${debAsset.name}.sig`, `${debAsset.name}.asc`]
+  return (
+    release.assets?.find(
+      (a) => wanted.includes(a.name) && isOwnReleaseUrl(a.browser_download_url)
+    ) ?? null
+  )
+}
+
+/**
+ * When the root helper's keyring is installed, it refuses to install an
+ * unsigned package, so an unsigned release must never be offered: the
+ * scheduled updater would otherwise retry a failing install every night.
+ */
+function signatureRequired(): boolean {
+  return existsSync(KEYRING_PATH)
 }
 
 /** Redirects land on github.com itself or the objects CDN; nowhere else. */
@@ -124,7 +167,8 @@ function isAllowedDownloadHost(finalUrl: string): boolean {
   return url.hostname === 'github.com' || url.hostname.endsWith('.githubusercontent.com')
 }
 
-async function fetchLatestRelease(): Promise<Release> {
+/** Every usable release, newest build first. */
+async function fetchReleaseCandidates(): Promise<Release[]> {
   const res = await fetch(RELEASES_API, {
     headers: {
       Accept: 'application/vnd.github+json',
@@ -145,7 +189,7 @@ async function fetchLatestRelease(): Promise<Release> {
   )
   if (candidates.length === 0) throw new Error('No published release with a .deb asset found.')
   candidates.sort((a, b) => (buildNumber(b.tag_name) ?? 0) - (buildNumber(a.tag_name) ?? 0))
-  return candidates[0]
+  return candidates
 }
 
 function pickDebAsset(release: Release): ReleaseAsset | null {
@@ -162,7 +206,8 @@ async function downloadFile(
   url: string,
   destPath: string,
   expectedSize: number | null,
-  onProgress: (pct: number) => void
+  onProgress: (pct: number) => void,
+  maxBytes: number = MAX_DOWNLOAD_BYTES
 ): Promise<void> {
   const res = await fetch(url, { redirect: 'follow' })
   if (!res.ok || !res.body) {
@@ -172,8 +217,8 @@ async function downloadFile(
     throw new Error(`Download redirected to an unexpected location: ${res.url}`)
   }
   const total = Number(res.headers.get('content-length') ?? 0)
-  if (total > MAX_DOWNLOAD_BYTES) {
-    throw new Error(`Package too large (${total} bytes).`)
+  if (total > maxBytes) {
+    throw new Error(`Download too large (${total} bytes).`)
   }
   let received = 0
 
@@ -188,8 +233,8 @@ async function downloadFile(
           return
         }
         received += value.byteLength
-        if (received > MAX_DOWNLOAD_BYTES) {
-          throw new Error(`Package exceeded ${MAX_DOWNLOAD_BYTES} bytes; aborting.`)
+        if (received > maxBytes) {
+          throw new Error(`Download exceeded ${maxBytes} bytes; aborting.`)
         }
         if (total > 0) onProgress(Math.min(99, Math.floor((received / total) * 100)))
         this.push(Buffer.from(value))
@@ -215,10 +260,30 @@ async function downloadFile(
 async function resolveUpdate(currentVersion: string): Promise<{
   result: CheckResult
   asset: ReleaseAsset | null
+  signature: ReleaseAsset | null
 }> {
-  const release = await fetchLatestRelease()
+  const candidates = await fetchReleaseCandidates()
+  const newest = candidates[0]
+  const needsSignature = signatureRequired()
+
+  // With a keyring installed, only a signed release can actually be
+  // installed, so walk down to the highest build that carries a signature.
+  // A newer unsigned build must not hide a signed one that is still newer
+  // than what's running.
+  let release = newest
+  let newestIsUnsigned = false
+  if (needsSignature) {
+    const signed = candidates.find((r) => {
+      const deb = pickDebAsset(r)
+      return !!deb && !!pickSignatureAsset(r, deb)
+    })
+    newestIsUnsigned = signed !== newest
+    if (signed) release = signed
+  }
+
   const latestVersion = stripV(release.tag_name)
   const asset = pickDebAsset(release)
+  const signature = asset ? pickSignatureAsset(release, asset) : null
 
   // Never move to a lower build than the one running. When the running
   // version carries no build number (dev or hand-built), fall back to simply
@@ -230,16 +295,21 @@ async function resolveUpdate(currentVersion: string): Promise<{
       ? latestVersion !== currentVersion
       : latestBuild !== null && latestBuild > currentBuild
 
-  return {
-    result: {
-      currentVersion,
-      latestVersion,
-      hasUpdate: !!asset && isNewer,
-      debUrl: asset?.browser_download_url ?? null,
-      publishedAt: release.published_at ?? null,
-    },
-    asset,
+  const hasUpdate = !!asset && isNewer && (!needsSignature || !!signature)
+
+  const result: CheckResult = {
+    currentVersion,
+    latestVersion,
+    hasUpdate,
+    debUrl: asset?.browser_download_url ?? null,
+    publishedAt: release.published_at ?? null,
   }
+  if (!hasUpdate && newestIsUnsigned) {
+    const newestBuild = buildNumber(newest.tag_name)
+    result.unavailableReason = `Build ${newestBuild ?? stripV(newest.tag_name)} is published but not signed yet.`
+  }
+
+  return { result, asset, signature }
 }
 
 function emitProgress(p: InstallProgress): void {
@@ -324,9 +394,9 @@ export const updatesService = {
       throw new Error('Updates only run on the installed kiosk (Linux).')
     }
 
-    const { result, asset } = await resolveUpdate(app.getVersion())
+    const { result, asset, signature } = await resolveUpdate(app.getVersion())
     if (!result.hasUpdate || !result.debUrl || !asset) {
-      throw new Error('No update available.')
+      throw new Error(result.unavailableReason ?? 'No update available.')
     }
 
     // Download into a fresh private directory (mkdtemp is 0700) rather than a
@@ -346,6 +416,20 @@ export const updatesService = {
         typeof asset.size === 'number' && asset.size > 0 ? asset.size : null,
         (pct) => emitProgress({ phase: 'downloading', percent: pct })
       )
+
+      // The detached signature goes next to the package under the name the
+      // root helper looks for. It's a few hundred bytes, so it reports no
+      // progress of its own. The app doesn't check it: the helper does, as
+      // root, against a keyring this process can't write.
+      if (signature) {
+        await downloadFile(
+          signature.browser_download_url,
+          `${debPath}.sig`,
+          typeof signature.size === 'number' && signature.size > 0 ? signature.size : null,
+          () => { /* no progress events for the signature */ },
+          MAX_SIGNATURE_BYTES
+        )
+      }
 
       emitProgress({ phase: 'installing' })
       await runHelper(debPath)

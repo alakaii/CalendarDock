@@ -109,6 +109,28 @@ EOF
 chmod 440 "$SUDOERS_KIOSK"
 echo "    Self-update helper installed."
 
+# Update signing keyring. The helper verifies every package against
+# /etc/calendardock/update-keyring.gpg when that file exists. Drop an exported
+# public keyring next to this script, or point CALENDARDOCK_UPDATE_KEYRING at
+# one, to turn verification on. It can also be installed later with:
+#   sudo install -D -m 0644 update-keyring.gpg /etc/calendardock/update-keyring.gpg
+install -d -o root -g root -m 0755 /etc/calendardock
+KEYRING_SRC=""
+if [ -n "${CALENDARDOCK_UPDATE_KEYRING:-}" ] && [ -r "${CALENDARDOCK_UPDATE_KEYRING}" ]; then
+  KEYRING_SRC="${CALENDARDOCK_UPDATE_KEYRING}"
+elif [ -r "$(dirname "$0")/update-keyring.gpg" ]; then
+  KEYRING_SRC="$(dirname "$0")/update-keyring.gpg"
+fi
+if [ -n "$KEYRING_SRC" ]; then
+  install -o root -g root -m 0644 "$KEYRING_SRC" /etc/calendardock/update-keyring.gpg
+  echo "    Update keyring installed from $KEYRING_SRC — updates must be signed."
+elif [ -f /etc/calendardock/update-keyring.gpg ]; then
+  echo "    Existing update keyring kept."
+else
+  echo "    No update keyring installed: updates will install unverified."
+  echo "    See the 'Signed updates' section of KIOSK_SETUP.md to enable verification."
+fi
+
 # ── 3. Screensaver / DPMS ──────────────────────────────────────────────────────
 echo "==> Disabling screensaver / display power management..."
 sudo -u "$KIOSK_USER" bash -c "

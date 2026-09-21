@@ -133,6 +133,111 @@ ssh -i ~/.ssh/id_ed25519 kiosk@192.168.1.XXX "sudo systemctl status calendardock
 
 ---
 
+## Signed updates
+
+### What is verified, and where
+
+The kiosk installs updates through the root helper `/usr/local/bin/calendardock-self-update`.
+Before it runs `dpkg -i`, the helper copies the downloaded package into a private
+root-owned directory and checks a detached OpenPGP signature over that copy with
+`gpgv`, using the keyring at:
+
+```
+/etc/calendardock/update-keyring.gpg      # root:root, mode 0644, dir 0755
+```
+
+`gpgv` ships with every Debian/Ubuntu base system (apt depends on it), so nothing
+extra has to be installed. Verification happens as root against a file the kiosk
+user cannot write, which is the point: the app only downloads bytes, the helper
+decides whether to trust them. The helper also checks that the package is named
+`calendardock` and refuses to move to an older version than the one installed.
+
+**Until a keyring is installed, updates are installed unverified.** The helper
+prints a warning on every update in that case and otherwise behaves exactly as
+before, so kiosks that predate this keep working.
+
+### One time: create the key on your own machine
+
+```bash
+gpg --quick-generate-key "CalendarDock updates" ed25519 sign never
+# or, with an expiry you intend to renew:
+gpg --quick-generate-key "CalendarDock updates" ed25519 sign 2y
+
+gpg --list-keys "CalendarDock updates"          # note the fingerprint
+gpg --export <fingerprint> > update-keyring.gpg # binary public keyring
+```
+
+`update-keyring.gpg` is public and safe to copy around. The **private key must
+never go on GitHub or on a kiosk**: it stays on your machine. Back it up offline
+(`gpg --export-secret-keys <fingerprint>` onto an encrypted USB stick or a
+password manager) together with the revocation certificate gpg generated in
+`~/.gnupg/openpgp-revocs.d/`. If you lose it, the kiosks need a new keyring
+pushed to them by hand (see Recovery below).
+
+### Install the keyring on each kiosk
+
+```bash
+scp update-keyring.gpg <kiosk-user>@<kiosk>:/tmp/
+ssh <kiosk-user>@<kiosk> \
+  'sudo install -D -m 0644 /tmp/update-keyring.gpg /etc/calendardock/update-keyring.gpg && rm /tmp/update-keyring.gpg'
+```
+
+`kiosk-bootstrap.sh` and `setup-kiosk.sh` also install it for you: put
+`update-keyring.gpg` next to the script, or run the script with
+`CALENDARDOCK_UPDATE_KEYRING=/path/to/update-keyring.gpg`. Since the bootstrap
+is normally piped from `curl` into `sudo bash`, the environment variable (or the
+`sudo install` line above) is the usual route.
+
+From the moment the file exists, that kiosk installs signed builds only.
+
+### Sign each release
+
+After CI publishes a release, on your own machine:
+
+```bash
+cd ElectronDock
+bash scripts/sign-release.sh            # newest unsigned release
+bash scripts/sign-release.sh v1.0.0-build.42
+```
+
+It downloads the `.deb`, prints its SHA-256, size and the tag's commit so you can
+compare them against the CI run, asks for confirmation, signs with your key and
+uploads `<deb-name>.deb.sig` to the same release. Set `CALENDARDOCK_SIGNING_KEY`
+if you have more than one key.
+
+### What happens to unsigned releases
+
+Once a keyring is installed, the app will not offer a release that has no
+signature asset. **Settings → Updates** shows something like "Build 43 is
+published but not signed yet." and the daily auto-check does nothing, so the
+kiosk never loops on an install that would be refused. If an older build is
+signed and still newer than what's running, that one is offered instead. Sign the
+release and the kiosk picks it up on the next check.
+
+### Key rotation
+
+A keyring can hold more than one key, and `gpgv` accepts a signature from any of
+them. To roll over without downtime:
+
+```bash
+gpg --quick-generate-key "CalendarDock updates 2" ed25519 sign never
+gpg --export <old-fingerprint> <new-fingerprint> > update-keyring.gpg
+```
+
+Push that combined keyring to every kiosk, start signing with the new key, and
+once every kiosk has taken an update signed by the new key, export and push a
+keyring containing only the new key.
+
+### Recovery if the key is lost
+
+The keyring is just a file. Generate a new key, export it, and replace
+`/etc/calendardock/update-keyring.gpg` over SSH with the `sudo install` line
+above, then re-sign the current release. If SSH is unavailable, remove the
+keyring file on the kiosk to fall back to unverified updates temporarily, or
+install the `.deb` directly with `sudo dpkg -i`.
+
+---
+
 ## Troubleshooting
 
 | Problem | Fix |
