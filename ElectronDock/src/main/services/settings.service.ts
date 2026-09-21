@@ -181,6 +181,7 @@ const defaults: StoredSettings = {
   teslaConnectionMode:    'fleet',
   teslaGatewayHost:       '192.168.91.1',
   teslaGatewayConfigured: false,
+  teslaGatewayCertFingerprint: '',
   teslaFleetEncryptedRefreshToken: '',
   teslaGatewayEncryptedPassword:   '',
   mealsGoogleAccountId:  '',
@@ -616,12 +617,31 @@ export const settingsService = {
     store.set('teslaConnectionMode', mode)
   },
 
-  /** Persist the gateway host + Wi-Fi password (password stored encrypted). */
+  /**
+   * Persist the gateway host + Wi-Fi password (password stored encrypted).
+   * The pinned certificate fingerprint belongs to the host it was recorded
+   * from, so pointing at a different address drops it and the next successful
+   * connection records that device's certificate instead. Changing only the
+   * password keeps the pin.
+   */
   setTeslaGatewayConfig(host: string, password: string): void {
-    store.set('teslaGatewayHost', host || '192.168.91.1')
+    const nextHost = host || '192.168.91.1'
+    if (nextHost !== store.get('teslaGatewayHost')) {
+      store.set('teslaGatewayCertFingerprint', '')
+    }
+    store.set('teslaGatewayHost', nextHost)
     store.set('teslaGatewayEncryptedPassword',
       safeStorage.encryptString(password).toString('base64'))
     store.set('teslaGatewayConfigured', !!password)
+  },
+
+  /**
+   * Record (or clear, with '') the gateway certificate fingerprint this dock
+   * trusts. Stored colon-separated and uppercase, as the TLS layer reports it.
+   * Not a credential: it identifies the device, it does not authenticate us.
+   */
+  setTeslaGatewayCertFingerprint(fingerprint: string): void {
+    store.set('teslaGatewayCertFingerprint', fingerprint)
   },
 
   /** Returns the decrypted gateway password, or '' if not set. */
@@ -638,6 +658,7 @@ export const settingsService = {
   clearTeslaGateway(): void {
     store.set('teslaGatewayEncryptedPassword', '')
     store.set('teslaGatewayConfigured', false)
+    store.set('teslaGatewayCertFingerprint', '')
   },
 
   // ---- Dropbox ----

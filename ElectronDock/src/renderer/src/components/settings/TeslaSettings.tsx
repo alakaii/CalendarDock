@@ -19,6 +19,7 @@ export default function TeslaSettings() {
   const setMode           = useSettingsStore((s) => s.setTeslaConnectionMode)
   const gatewayHostSaved  = useSettingsStore((s) => s.teslaGatewayHost)
   const gatewayConfigured = useSettingsStore((s) => s.teslaGatewayConfigured)
+  const gatewayCertPin    = useSettingsStore((s) => s.teslaGatewayCertFingerprint)
 
   // ── Local (direct connect) form state ──
   const [localHost, setLocalHost]         = useState(gatewayHostSaved || '192.168.91.1')
@@ -115,8 +116,16 @@ export default function TeslaSettings() {
       }
       const result = await window.api.tesla.testLocalConnection()
       setLocalTest(result)
+      // A first successful connection records the gateway certificate in main,
+      // so re-pull to reflect it in the line below.
+      await reloadSlice()
     } catch (err) {
-      setLocalTest({ ok: false, siteName: '', error: err instanceof Error ? err.message : 'Connection failed' })
+      setLocalTest({
+        ok: false,
+        siteName: '',
+        error: err instanceof Error ? err.message : 'Connection failed',
+        certMismatch: false,
+      })
     } finally {
       setLocalBusy(false)
     }
@@ -132,6 +141,39 @@ export default function TeslaSettings() {
     } finally {
       setLocalBusy(false)
     }
+  }
+
+  // Drop the remembered certificate and connect again, so whatever the gateway
+  // presents now becomes the one this dock expects from here on.
+  async function handleTrustNewCert() {
+    if (!confirm(
+      'Trust the certificate the gateway is presenting now?\n\n' +
+      'Only do this if you replaced the Gateway or reset its firmware.'
+    )) return
+    setLocalBusy(true)
+    try {
+      await window.api.tesla.resetGatewayTrust()
+      await reloadSlice()
+      const result = await window.api.tesla.testLocalConnection()
+      setLocalTest(result)
+      await reloadSlice()
+    } catch (err) {
+      setLocalTest({
+        ok: false,
+        siteName: '',
+        error: err instanceof Error ? err.message : 'Connection failed',
+        certMismatch: false,
+      })
+    } finally {
+      setLocalBusy(false)
+    }
+  }
+
+  /** First three and last two bytes of the pinned fingerprint, e.g. AB:CD:EF:…:12:34. */
+  function shortFingerprint(fp: string): string {
+    const parts = fp.split(':').filter(Boolean)
+    if (parts.length <= 5) return parts.join(':')
+    return `${parts.slice(0, 3).join(':')}:…:${parts.slice(-2).join(':')}`
   }
 
   const labelStyle = {
@@ -384,6 +426,39 @@ export default function TeslaSettings() {
                   : `✗ ${localTest.error}`}
               </div>
             )}
+
+            {/* Which Gateway this dock has learned to expect. The fingerprint is
+                remembered on the first successful connection and checked on
+                every later one. */}
+            <div className="space-y-2">
+              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                Gateway certificate:{' '}
+                {gatewayCertPin
+                  ? <>pinned (<span className="font-mono">{shortFingerprint(gatewayCertPin)}</span>)</>
+                  : 'not pinned yet'}
+              </p>
+
+              {localTest && !localTest.ok && localTest.certMismatch && (
+                <div
+                  className="rounded-xl p-3 text-xs leading-relaxed space-y-2"
+                  style={{ background: 'rgba(245,158,11,0.12)', border: '1px solid rgba(245,158,11,0.35)', color: '#fbbf24' }}
+                >
+                  <p>
+                    <span className="font-semibold">The Gateway is presenting a different certificate.</span>{' '}
+                    Nothing was sent to it. This is expected after the Gateway is replaced or its
+                    firmware is reset, otherwise something else is answering at this address.
+                  </p>
+                  <button
+                    onClick={handleTrustNewCert}
+                    disabled={localBusy}
+                    className="px-4 py-2 rounded-xl font-semibold text-xs min-h-[40px] disabled:opacity-30"
+                    style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: 'var(--text-primary)' }}
+                  >
+                    {localBusy ? 'Working…' : 'Trust new certificate'}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </>
       )}

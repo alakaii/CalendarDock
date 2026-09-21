@@ -9,7 +9,9 @@
 //   GET  https://<host>/tedapi/din   → device id (text, HTTP Basic auth)
 //   POST https://<host>/tedapi/v1    → protobuf request, protobuf response
 // Auth is HTTP Basic with username "Tesla_Energy_Device" and the Gateway
-// Wi-Fi password. The cert is self-signed, so TLS verification is disabled.
+// Wi-Fi password. The cert is self-signed, so chain verification is off and
+// the gateway is identified by a pinned certificate fingerprint instead (see
+// the agent comment below).
 //
 // We hand-roll the tiny slice of protobuf we need (no dependency): the request
 // nests a fixed GraphQL "DeviceControllerQuery" plus an opaque `code` blob
@@ -20,6 +22,8 @@
 // importing), so no sign flips are needed.
 
 import https from 'https'
+import type { Socket } from 'net'
+import type { TLSSocket } from 'tls'
 import { gunzipSync } from 'zlib'
 import type { TeslaEnergyStatus } from '../../preload/types'
 import { STATUS_QUERY, STATUS_CODE_HEX } from './tedapi-query'
@@ -39,14 +43,50 @@ const HOST_RE = /^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/
 /** Bracketed IPv6 literal, optional :port, e.g. [fd00::1]:443. */
 const HOST_IPV6_RE = /^\[[0-9A-Fa-f:.]{2,45}\](:\d{1,5})?$/
 
-// Self-signed gateway cert — accept it. keepAlive so back-to-back din+status
-// reuse one socket. This agent is used only by request() below, which only
-// ever talks to the configured Powerwall gateway; nothing else in the app
-// shares it. Follow-up: on the first successful connection, record the
-// gateway certificate's SHA-256 fingerprint and compare it on every later
-// connection, rejecting a mismatch. That needs a place to persist the
-// fingerprint (a new settings field), so it is not wired up here.
-const agent = new https.Agent({ rejectUnauthorized: false, keepAlive: true })
+// The gateway's certificate is self-signed, so the usual chain check can never
+// pass and is turned off. Identity is established instead by trust-on-first-use
+// pinning: request() reads the peer certificate's SHA-256 fingerprint before it
+// sends anything, the caller stores the first one it sees after a fully
+// successful exchange (see tesla.service.ts), and every later connection must
+// present the same fingerprint or the request is abandoned. keepAlive so
+// back-to-back din+status reuse one socket; a reused socket carries the same
+// certificate, which the same check re-reads. This agent is used only by
+// request() below, which only ever talks to the configured Powerwall gateway;
+// nothing else in the app shares it.
+//
+// maxCachedSessions: 0 matters for the check. With the agent's TLS session
+// cache on, a second *fresh* connection resumes the earlier session, the peer
+// never re-sends its certificate, and getPeerCertificate() comes back empty,
+// which would leave nothing to compare the pin against. Turning resumption off
+// makes every new connection do a full handshake that carries the certificate.
+// The cost is negligible here: steady-state polling reuses the kept-alive
+// socket, which skips the handshake entirely.
+const agent = new https.Agent({ rejectUnauthorized: false, keepAlive: true, maxCachedSessions: 0 })
+
+/** Stable code on the error thrown when the gateway presents a different certificate. */
+export const GATEWAY_CERT_CHANGED = 'GATEWAY_CERT_CHANGED'
+
+/**
+ * Thrown when the gateway's certificate does not match the pinned one. The
+ * request is abandoned before any part of it (including the Authorization
+ * header) reaches the peer.
+ */
+export class GatewayCertChangedError extends Error {
+  readonly code = GATEWAY_CERT_CHANGED
+  constructor(message: string) {
+    super(message)
+    this.name = 'GatewayCertChangedError'
+  }
+}
+
+const CERT_CHANGED_MESSAGE =
+  "The Powerwall gateway's certificate changed since it was first connected, so the request was not sent. " +
+  'If the gateway was replaced or had a firmware reset, re-trust it in Settings → Powerwall.'
+
+/** Colons stripped, uppercased: the form fingerprints are compared in. */
+function normalizeFingerprint(fp: string): string {
+  return (fp ?? '').replace(/:/g, '').toUpperCase()
+}
 
 /**
  * Split the configured gateway address into hostname + port, rejecting
@@ -271,15 +311,54 @@ function maybeGunzip(buf: Buffer): Buffer {
   return buf
 }
 
+/** A completed gateway exchange plus the certificate the peer presented. */
+interface GatewayResponse {
+  body: Buffer
+  /** SHA-256 of the peer certificate, colon-separated uppercase hex. */
+  fingerprint: string
+}
+
+/**
+ * One request to the gateway.
+ *
+ * `pinnedFingerprint` is supplied by the caller (this module never reads
+ * settings). Empty means "nothing pinned for this host yet": the request goes
+ * ahead and the observed fingerprint comes back so the caller can record it.
+ * A non-empty pin must match what the gateway presents, or the request is
+ * abandoned with a GatewayCertChangedError.
+ *
+ * Ordering matters here. Node buffers the request head until the first write()
+ * or end(), so neither is called until the certificate has been read and
+ * accepted: on a mismatch the socket is destroyed with the Authorization header
+ * still unsent. For a fresh socket the certificate is available at
+ * 'secureConnect'; for a socket the keep-alive agent handed back the handshake
+ * is already done, so it is read straight away.
+ */
 function request(
   host: string,
   pwd: string,
   path: string,
   method: 'GET' | 'POST',
+  pinnedFingerprint: string,
   body?: Buffer,
-): Promise<Buffer> {
+): Promise<GatewayResponse> {
   const { hostname, port } = parseHost(host)
+  const pin = normalizeFingerprint(pinnedFingerprint)
   return new Promise((resolve, reject) => {
+    let settled = false
+    /** Colon-separated form of the certificate this exchange ran against. */
+    let observed = ''
+    const fail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+    const done = (result: GatewayResponse): void => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+
     const req = https.request(
       {
         host: hostname,
@@ -295,6 +374,19 @@ function request(
         },
       },
       (res) => {
+        // Re-read the certificate off the response socket before a single byte
+        // of the body is trusted. It is the same socket the pre-send check ran
+        // against, so this only ever fires if the peer swapped certificates
+        // mid-connection.
+        const resCert = (res.socket as TLSSocket | undefined)?.getPeerCertificate?.()
+        const resFp = normalizeFingerprint(resCert?.fingerprint256 ?? '')
+        if (!resFp || resFp !== normalizeFingerprint(observed)) {
+          res.socket?.destroy()
+          req.destroy()
+          fail(new GatewayCertChangedError(CERT_CHANGED_MESSAGE))
+          return
+        }
+
         const status = res.statusCode ?? 0
         const parts: Buffer[] = []
         let received = 0
@@ -307,7 +399,7 @@ function request(
             overflowed = true
             parts.length = 0
             req.destroy()
-            reject(new Error('Powerwall gateway sent an unexpectedly large response, so the request was aborted.'))
+            fail(new Error('Powerwall gateway sent an unexpectedly large response, so the request was aborted.'))
             return
           }
           parts.push(c)
@@ -318,21 +410,63 @@ function request(
           try {
             raw = maybeGunzip(Buffer.concat(parts))
           } catch (err) {
-            reject(err)
+            fail(err as Error)
             return
           }
           if (status === 403) {
-            reject(new Error('Powerwall rejected the Gateway password (403). Check the password on the gateway sticker.'))
+            fail(new Error('Powerwall rejected the Gateway password (403). Check the password on the gateway sticker.'))
           } else if (status === 429 || status === 503) {
-            reject(new Error('Powerwall is rate-limiting requests — try again in a few minutes.'))
+            fail(new Error('Powerwall is rate-limiting requests — try again in a few minutes.'))
           } else if (status !== 200) {
-            reject(new Error(`Powerwall gateway returned HTTP ${status}.`))
+            fail(new Error(`Powerwall gateway returned HTTP ${status}.`))
           } else {
-            resolve(raw)
+            done({ body: raw, fingerprint: observed })
           }
         })
       },
     )
+
+    // Certificate check, then send. Nothing is written to the socket above this
+    // point, so an unexpected certificate costs the peer nothing.
+    req.on('socket', (socket: Socket) => {
+      const tlsSocket = socket as TLSSocket
+      if (typeof tlsSocket.getPeerCertificate !== 'function') {
+        socket.destroy()
+        req.destroy()
+        fail(new Error('The connection to the Powerwall gateway is not a TLS connection.'))
+        return
+      }
+
+      const checkThenSend = (): void => {
+        if (settled) return
+        const cert = tlsSocket.getPeerCertificate()
+        const fingerprint = cert?.fingerprint256 ?? ''
+        if (!normalizeFingerprint(fingerprint)) {
+          socket.destroy()
+          req.destroy()
+          fail(new Error('The Powerwall gateway did not present a certificate, so the request was not sent.'))
+          return
+        }
+        if (pin && normalizeFingerprint(fingerprint) !== pin) {
+          // Abandon before the head (which carries the gateway password) is
+          // flushed, and drop the socket so the agent cannot hand it out again.
+          socket.destroy()
+          req.destroy()
+          fail(new GatewayCertChangedError(CERT_CHANGED_MESSAGE))
+          return
+        }
+        observed = fingerprint
+        if (body) req.write(body)
+        req.end()
+      }
+
+      // A socket the agent reused has already finished its handshake, so the
+      // certificate is readable now and 'secureConnect' will not fire again.
+      const existing = tlsSocket.getPeerCertificate()
+      if (!socket.connecting && existing && existing.fingerprint256) checkThenSend()
+      else tlsSocket.once('secureConnect', checkThenSend)
+    })
+
     req.on('timeout', () => {
       req.destroy(new Error(
         `Timed out reaching the Powerwall gateway at ${host}. The kiosk must be connected to the Powerwall's Wi-Fi (TeslaPW_…).`,
@@ -340,15 +474,15 @@ function request(
     })
     req.on('error', (err: NodeJS.ErrnoException) => {
       if (err.code === 'ECONNREFUSED' || err.code === 'EHOSTUNREACH' || err.code === 'ENETUNREACH' || err.code === 'ETIMEDOUT') {
-        reject(new Error(
+        fail(new Error(
           `Can't reach the Powerwall gateway at ${host}. The kiosk must be connected to the Powerwall's Wi-Fi (TeslaPW_…).`,
         ))
       } else {
-        reject(err)
+        fail(err)
       }
     })
-    if (body) req.write(body)
-    req.end()
+    // The body/end() pair lives in checkThenSend() above, not here: calling
+    // either one flushes the request head.
   })
 }
 
@@ -358,10 +492,10 @@ function request(
 
 let cachedDin: { host: string; din: string } | null = null
 
-async function getDin(host: string, pwd: string): Promise<string> {
+async function getDin(host: string, pwd: string, pin: string): Promise<string> {
   if (cachedDin && cachedDin.host === host) return cachedDin.din
-  const raw = await request(host, pwd, '/tedapi/din', 'GET')
-  const din = raw.toString('utf8').trim()
+  const { body } = await request(host, pwd, '/tedapi/din', 'GET', pin)
+  const din = body.toString('utf8').trim()
   if (!din) throw new Error('Powerwall gateway returned an empty DIN.')
   cachedDin = { host, din }
   return din
@@ -422,12 +556,21 @@ export const tedapiService = {
   /**
    * Single live poll over the local gateway. One POST in steady state (DIN is
    * cached). Throws a user-readable error on auth/network failure.
+   *
+   * `pin` is the fingerprint already recorded for this host, or '' if none.
+   * The returned `fingerprint` is what the gateway actually presented, and it
+   * only comes back once the whole exchange succeeded, so a caller storing it
+   * can never pin a failed or unauthenticated conversation.
    */
-  async getStatus(host: string, pwd: string): Promise<TeslaEnergyStatus> {
+  async getStatus(
+    host: string,
+    pwd: string,
+    pin = '',
+  ): Promise<{ status: TeslaEnergyStatus; fingerprint: string }> {
     try {
-      const din = await getDin(host, pwd)
-      const raw = await request(host, pwd, '/tedapi/v1', 'POST', buildStatusRequest(din))
-      return mapStatus(parseStatusResponse(raw))
+      const din = await getDin(host, pwd, pin)
+      const { body, fingerprint } = await request(host, pwd, '/tedapi/v1', 'POST', pin, buildStatusRequest(din))
+      return { status: mapStatus(parseStatusResponse(body)), fingerprint }
     } catch (err) {
       // Drop the DIN cache so the next attempt re-handshakes cleanly.
       clearDinCache()
@@ -438,21 +581,27 @@ export const tedapiService = {
   /**
    * Verify the host + password and return the site name (from config.json) so
    * the Settings panel can confirm which gateway it reached. Used by the
-   * "Test connection" button — also primes the DIN cache.
+   * "Test connection" button — also primes the DIN cache. Same pin contract as
+   * getStatus: the fingerprint is returned only after a successful, authorized
+   * status fetch.
    */
-  async testConnection(host: string, pwd: string): Promise<{ siteName: string; din: string }> {
+  async testConnection(
+    host: string,
+    pwd: string,
+    pin = '',
+  ): Promise<{ siteName: string; din: string; fingerprint: string }> {
     try {
-      const din = await getDin(host, pwd)
+      const din = await getDin(host, pwd, pin)
       // A status fetch proves the full request/response path works.
-      await request(host, pwd, '/tedapi/v1', 'POST', buildStatusRequest(din))
+      const { fingerprint } = await request(host, pwd, '/tedapi/v1', 'POST', pin, buildStatusRequest(din))
       let siteName = ''
       try {
-        const cfg = await request(host, pwd, '/tedapi/v1', 'POST', buildConfigRequest(din))
-        siteName = parseConfigResponse(cfg)?.site_info?.site_name ?? ''
+        const cfg = await request(host, pwd, '/tedapi/v1', 'POST', pin, buildConfigRequest(din))
+        siteName = parseConfigResponse(cfg.body)?.site_info?.site_name ?? ''
       } catch {
         /* site name is best-effort */
       }
-      return { siteName, din }
+      return { siteName, din, fingerprint }
     } catch (err) {
       clearDinCache()
       throw err

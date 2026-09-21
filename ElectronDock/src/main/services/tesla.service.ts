@@ -31,7 +31,7 @@ import { existsSync } from 'fs'
 import { randomBytes } from 'crypto'
 import { shell } from 'electron'
 import { settingsService } from './settings.service'
-import { tedapiService } from './tedapi.service'
+import { tedapiService, GATEWAY_CERT_CHANGED } from './tedapi.service'
 import type { TeslaEnergyStatus, TeslaConnectionStatus, TeslaVehicleConfig, TeslaLocalTestResult } from '../../preload/types'
 
 // Fixed redirect — must match the developer app's "Allowed Redirect URI".
@@ -365,6 +365,23 @@ function mapGridStatus(raw: string | undefined): TeslaEnergyStatus['gridStatus']
 // live_status, so calling it on every poll would double our spend.
 let cachedBatteryCount = 0
 
+// ── Local gateway certificate trust ─────────────────────────────────────────
+// Once the gateway presents a certificate other than the pinned one, the poll
+// stops dialling it: the answer will not change until the user re-trusts the
+// device or points at a different one, and repeating the attempt every 30s
+// would just be noise. The latch holds the error so each poll reports the same
+// message, and is released by anything that changes what we trust.
+
+function isCertChanged(err: unknown): boolean {
+  return (err as { code?: string } | null)?.code === GATEWAY_CERT_CHANGED
+}
+
+let gatewayCertError: Error | null = null
+
+function clearGatewayCertLatch(): void {
+  gatewayCertError = null
+}
+
 export const teslaService = {
   // ── Public connection lifecycle ───────────────────────────────────────────
 
@@ -493,7 +510,19 @@ export const teslaService = {
       if (!pwd) {
         throw new Error('Powerwall direct connect is selected but no Gateway password is saved — set it in Settings → Powerwall.')
       }
-      return tedapiService.getStatus(host, pwd)
+      if (gatewayCertError) throw gatewayCertError
+
+      const pin = settingsService.get('teslaGatewayCertFingerprint')
+      try {
+        const { status, fingerprint } = await tedapiService.getStatus(host, pwd, pin)
+        // First successful, authorized exchange with this gateway: remember the
+        // certificate it answered with so later polls can recognise it.
+        if (!pin && fingerprint) settingsService.setTeslaGatewayCertFingerprint(fingerprint)
+        return status
+      } catch (err) {
+        if (isCertChanged(err)) gatewayCertError = err as Error
+        throw err
+      }
     }
 
     // ── Fleet API (cloud) ──
@@ -531,25 +560,56 @@ export const teslaService = {
   },
 
   setGatewayConfig(host: string, password: string): void {
+    // A host change drops the pinned fingerprint inside the settings service,
+    // so release the latch here too and let the next call re-pin.
     settingsService.setTeslaGatewayConfig(host, password)
+    clearGatewayCertLatch()
     tedapiService.reset() // host/password changed — drop the cached DIN
   },
 
   clearGatewayConfig(): void {
     settingsService.clearTeslaGateway()
+    clearGatewayCertLatch()
     tedapiService.reset()
   },
 
-  /** Live local read used by the Settings "Test connection" button. */
+  /**
+   * Forget the pinned gateway certificate. The next successful connection
+   * records whatever the gateway presents, so this is what the user runs after
+   * the gateway is replaced or reset.
+   */
+  resetGatewayTrust(): void {
+    settingsService.setTeslaGatewayCertFingerprint('')
+    clearGatewayCertLatch()
+    tedapiService.reset()
+  },
+
+  /**
+   * Live local read used by the Settings "Test connection" button. Runs against
+   * the saved host, so the pin (if there is one) always belongs to the device
+   * under test and is enforced; with no pin yet, a fully successful test is
+   * what records one.
+   */
   async testLocalConnection(): Promise<TeslaLocalTestResult> {
     const host = settingsService.get('teslaGatewayHost') || '192.168.91.1'
     const pwd  = settingsService.getTeslaGatewayPassword()
-    if (!pwd) return { ok: false, siteName: '', error: 'No Gateway password saved.' }
+    if (!pwd) return { ok: false, siteName: '', error: 'No Gateway password saved.', certMismatch: false }
+    const pin = settingsService.get('teslaGatewayCertFingerprint')
     try {
-      const { siteName } = await tedapiService.testConnection(host, pwd)
-      return { ok: true, siteName, error: '' }
+      // Deliberately ignores the latch: the user asked for a fresh attempt.
+      const { siteName, fingerprint } = await tedapiService.testConnection(host, pwd, pin)
+      if (!pin && fingerprint) settingsService.setTeslaGatewayCertFingerprint(fingerprint)
+      clearGatewayCertLatch()
+      return { ok: true, siteName, error: '', certMismatch: false }
     } catch (err) {
-      return { ok: false, siteName: '', error: err instanceof Error ? err.message : 'Connection failed' }
+      const mismatch = isCertChanged(err)
+      if (mismatch) gatewayCertError = err as Error
+      return {
+        ok: false,
+        siteName: '',
+        error: err instanceof Error ? err.message : 'Connection failed',
+        certMismatch: mismatch,
+      }
     }
   },
 }

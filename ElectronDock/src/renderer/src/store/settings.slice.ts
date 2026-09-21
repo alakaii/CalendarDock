@@ -158,6 +158,7 @@ const defaults: AppSettings = {
   teslaConnectionMode:    'fleet',
   teslaGatewayHost:       '192.168.91.1',
   teslaGatewayConfigured: false,
+  teslaGatewayCertFingerprint: '',
   mealsGoogleAccountId:  '',
   mealsGoogleTaskListId: '',
   mealsFontSize: 1,

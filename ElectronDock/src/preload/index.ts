@@ -173,6 +173,7 @@ setMealsGoogleTaskList: (accountId, taskListId) =>
     setConnectionMode:   (mode) => ipcRenderer.invoke('tesla:set-connection-mode', { mode }),
     setGatewayConfig:    (host, password) => ipcRenderer.invoke('tesla:set-gateway-config', { host, password }),
     clearGatewayConfig:  () => ipcRenderer.invoke('tesla:clear-gateway-config'),
+    resetGatewayTrust:   () => ipcRenderer.invoke('tesla:reset-gateway-trust'),
     testLocalConnection: () => ipcRenderer.invoke('tesla:test-local-connection'),
   },
 

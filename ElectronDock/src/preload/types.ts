@@ -298,6 +298,12 @@ export interface TeslaLocalTestResult {
   siteName: string
   /** Human-readable failure reason when ok is false. */
   error: string
+  /**
+   * True when the failure was the gateway presenting a different certificate
+   * than the pinned one. The panel offers to re-trust the device in that case
+   * instead of treating it as an ordinary connection failure.
+   */
+  certMismatch: boolean
 }
 
 /**
@@ -533,6 +539,14 @@ export interface AppSettings {
    * gate the tile in local mode without exposing the secret.
    */
   teslaGatewayConfigured: boolean
+  /**
+   * SHA-256 fingerprint of the gateway certificate this dock trusts, colon
+   * separated and uppercase, or '' before the first successful connection.
+   * Recorded on first use and required to match on every later connection; it
+   * identifies the device rather than authenticating us to it, so the renderer
+   * gets it and shows a shortened form.
+   */
+  teslaGatewayCertFingerprint: string
   // Meals Google Tasks link (optional)
   mealsGoogleAccountId:  string
   mealsGoogleTaskListId: string
@@ -745,6 +759,8 @@ export interface CalendarDockAPI {
     setGatewayConfig:    (host: string, password: string) => Promise<void>
     /** Clear the saved local gateway credentials. */
     clearGatewayConfig:  () => Promise<void>
+    /** Forget the pinned gateway certificate so the next connection records a new one. */
+    resetGatewayTrust:   () => Promise<void>
     /** Try a live local read; resolves with the site name on success. */
     testLocalConnection: () => Promise<TeslaLocalTestResult>
   }

@@ -42,6 +42,10 @@ export function registerTeslaHandlers(): void {
     teslaService.clearGatewayConfig()
   })
 
+  ipcMain.handle('tesla:reset-gateway-trust', async () => {
+    teslaService.resetGatewayTrust()
+  })
+
   ipcMain.handle('tesla:test-local-connection', async () => {
     return teslaService.testLocalConnection()
   })
