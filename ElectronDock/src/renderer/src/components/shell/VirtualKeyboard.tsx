@@ -1,9 +1,46 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import Keyboard from 'react-simple-keyboard'
 import 'react-simple-keyboard/build/css/index.css'
+import NumericKeypad, {
+  KEYPAD_HEIGHT, KEYPAD_MARGIN, KEYPAD_WIDTH,
+  type KeypadMode, type KeypadPlacement,
+} from './NumericKeypad'
 
 // Input types that should NOT trigger the keyboard
 const SKIP_TYPES = new Set(['hidden', 'range', 'color', 'checkbox', 'radio', 'file', 'submit', 'button', 'reset'])
+
+// Input types that get the full keyboard. Time, date and number get a keypad
+// instead (the browser drops any partial value written into them); other
+// types (datetime-local, month, week) get nothing.
+const TEXT_TYPES = new Set(['text', 'email', 'password', 'search', 'url', 'tel'])
+
+type Mode = 'text' | KeypadMode
+
+/** Which keyboard a focused element needs, or null for none. */
+function modeFor(el: EventTarget | null): Mode | null {
+  if (el instanceof HTMLTextAreaElement) return el.readOnly || el.disabled ? null : 'text'
+  if (!(el instanceof HTMLInputElement)) return null
+  if (SKIP_TYPES.has(el.type) || el.readOnly || el.disabled) return null
+  if (el.type === 'time' || el.type === 'date' || el.type === 'number') return el.type
+  return TEXT_TYPES.has(el.type) ? 'text' : null
+}
+
+/** Put the keypad in a corner where it does not cover the field being edited. */
+function pickPlacement(el: HTMLElement): KeypadPlacement {
+  const f = el.getBoundingClientRect()
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const boxes: [KeypadPlacement, number, number][] = [
+    ['bottom-right', vw - KEYPAD_MARGIN - KEYPAD_WIDTH, vh - KEYPAD_MARGIN - KEYPAD_HEIGHT],
+    ['bottom-left',  KEYPAD_MARGIN,                     vh - KEYPAD_MARGIN - KEYPAD_HEIGHT],
+    ['top-right',    vw - KEYPAD_MARGIN - KEYPAD_WIDTH, KEYPAD_MARGIN],
+  ]
+  for (const [placement, left, top] of boxes) {
+    const overlaps = f.left < left + KEYPAD_WIDTH && f.right > left && f.top < top + KEYPAD_HEIGHT && f.bottom > top
+    if (!overlaps) return placement
+  }
+  return 'bottom-right'
+}
 
 /** Force a value into a React-controlled input or textarea without losing React state sync. */
 function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
@@ -14,29 +51,35 @@ function setNativeValue(el: HTMLInputElement | HTMLTextAreaElement, value: strin
   el.dispatchEvent(new Event('input', { bubbles: true }))
 }
 
+interface Target {
+  mode: Mode
+  el: HTMLInputElement | HTMLTextAreaElement
+  placement: KeypadPlacement
+  /** Bumped on every focus so a keypad remounts with an empty buffer */
+  session: number
+}
+
 export default function VirtualKeyboard() {
-  const [visible,    setVisible]    = useState(false)
+  const [target,     setTarget]     = useState<Target | null>(null)
   const [layoutName, setLayoutName] = useState<'default' | 'shift'>('default')
   const keyboardRef = useRef<any>(null)
   const activeElRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null)
+  const sessionRef  = useRef(0)
 
   const handleFocusIn = useCallback((e: FocusEvent) => {
-    const el = e.target as HTMLElement
-    if (el instanceof HTMLInputElement) {
-      if (SKIP_TYPES.has(el.type)) return
-    } else if (!(el instanceof HTMLTextAreaElement)) {
-      return
-    }
-    activeElRef.current = el as HTMLInputElement | HTMLTextAreaElement
-    keyboardRef.current?.setInput(el.value)
-    setVisible(true)
+    const mode = modeFor(e.target)
+    if (!mode) return
+    const el = e.target as HTMLInputElement | HTMLTextAreaElement
+    activeElRef.current = el
+    if (mode === 'text') keyboardRef.current?.setInput(el.value)
+    sessionRef.current += 1
+    setTarget({ mode, el, placement: mode === 'text' ? 'bottom-right' : pickPlacement(el), session: sessionRef.current })
   }, [])
 
   const handleFocusOut = useCallback((e: FocusEvent) => {
-    const next = e.relatedTarget as HTMLElement | null
     // If focus is moving to another typeable field, let focusin handle it
-    if (next instanceof HTMLInputElement || next instanceof HTMLTextAreaElement) return
-    setVisible(false)
+    if (modeFor(e.relatedTarget)) return
+    setTarget(null)
     activeElRef.current = null
   }, [])
 
@@ -72,7 +115,18 @@ export default function VirtualKeyboard() {
     }
   }
 
-  if (!visible) return null
+  if (!target) return null
+
+  if (target.mode !== 'text') {
+    return (
+      <NumericKeypad
+        key={target.session}
+        mode={target.mode}
+        el={target.el as HTMLInputElement}
+        placement={target.placement}
+      />
+    )
+  }
 
   return (
     <div
@@ -83,7 +137,13 @@ export default function VirtualKeyboard() {
       onPointerDown={(e) => e.preventDefault()}
     >
       <Keyboard
-        keyboardRef={(r) => (keyboardRef.current = r)}
+        keyboardRef={(r) => {
+          keyboardRef.current = r
+          // The instance is created after mount, so the setInput in
+          // handleFocusIn missed it; seed it here or the first key would
+          // replace the field's existing text
+          r?.setInput(activeElRef.current?.value ?? '')
+        }}
         layoutName={layoutName}
         onChange={handleChange}
         onKeyPress={handleKeyPress}
