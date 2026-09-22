@@ -270,6 +270,8 @@ On the kiosk, **Settings → Updates → Check Now → Install** does the rest:
 
 If that keyring is present, an unsigned build is refused (and the app won't offer it); if it isn't, updates install unverified with a warning. Releases are signed from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.
 
+For day-to-day care of a kiosk over SSH (logs, restarts, settings from the terminal, rolling back to an earlier build), see [`ElectronDock/resources/KIOSK_SSH.md`](ElectronDock/resources/KIOSK_SSH.md).
+
 Settings → Updates also has an optional daily "auto-check" toggle.
 
 ### Why this exists (and what to know if you're reproducing it)

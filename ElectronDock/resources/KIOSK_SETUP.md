@@ -122,14 +122,16 @@ The kiosk doesn't need a keyboard/mouse or monitor interaction for any future up
 
 ```bash
 # View live app logs
-ssh -i ~/.ssh/id_ed25519 kiosk@192.168.1.XXX "journalctl -u calendardock -f"
+ssh <kiosk-user>@<kiosk> "journalctl -u calendardock -f"
 
-# Restart the app
-ssh -i ~/.ssh/id_ed25519 kiosk@192.168.1.XXX "sudo systemctl restart calendardock"
+# Restart the app (asks for the sudo password)
+ssh -t <kiosk-user>@<kiosk> "sudo systemctl restart calendardock"
 
 # Check app status
-ssh -i ~/.ssh/id_ed25519 kiosk@192.168.1.XXX "sudo systemctl status calendardock"
+ssh <kiosk-user>@<kiosk> "systemctl status calendardock"
 ```
+
+More, including finding a kiosk whose address changed, restarting without sudo, editing a setting from the terminal, and rolling back to an earlier build: [`KIOSK_SSH.md`](KIOSK_SSH.md).
 
 ---
 
