@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSettingsStore } from '../../store/settings.slice'
 import type { RachioDevice, RachioSchedule } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 const ZONE_DURATIONS = [
   { label: '5 min',  sec: 300  },
@@ -280,7 +281,9 @@ export default function SprinklersPage() {
         <p className="text-base font-semibold text-center" style={{ color: 'var(--text-primary)' }}>
           Rachio API key not configured
         </p>
-        <p className="text-sm text-center">Go to Settings → Sprinklers to add your API key.</p>
+        <p className="text-sm text-center">
+          Go to <SettingsLink category="home" tab="sprinklers">Settings › Home Systems › Sprinklers</SettingsLink> to add your API key.
+        </p>
       </div>
     )
   }

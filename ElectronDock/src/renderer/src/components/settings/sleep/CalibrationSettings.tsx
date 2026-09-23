@@ -1,11 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
-import { useSettingsStore } from '../../store/settings.slice'
-import { useUIStore } from '../../store/ui.slice'
+import { useSettingsStore } from '../../../store/settings.slice'
 import {
   FRAME_W, FRAME_H, FRAME_PX,
   seedDetector, scoreAndUpdate,
   type DetectorState,
-} from '../../hooks/useMotionDetector'
+} from '../../../hooks/useMotionDetector'
 
 type WizardPhase =
   | 'idle'
@@ -28,23 +27,14 @@ const MIN_THRESHOLD = 0.02
 
 const round3 = (n: number) => Math.round(n * 1000) / 1000
 
-export default function CameraWakeSettings() {
+export default function CalibrationSettings() {
   const enabled                    = useSettingsStore((s) => s.cameraWakeEnabled)
-  const deepSleepStart             = useSettingsStore((s) => s.deepSleepStart)
-  const deepSleepEnd               = useSettingsStore((s) => s.deepSleepEnd)
   const threshold                  = useSettingsStore((s) => s.cameraWakeThreshold)
   const pixelNoise                 = useSettingsStore((s) => s.cameraWakePixelNoise)
   const background                 = useSettingsStore((s) => s.cameraWakeBackground)
-  const passiveBacklightOffMinutes = useSettingsStore((s) => s.passiveBacklightOffMinutes)
-  const motionSustainSeconds       = useSettingsStore((s) => s.motionSustainSeconds)
-  const activeHoldMinutes          = useSettingsStore((s) => s.activeHoldMinutes)
 
-  const setCameraWakeEnabled     = useSettingsStore((s) => s.setCameraWakeEnabled)
-  const setDeepSleepSchedule     = useSettingsStore((s) => s.setDeepSleepSchedule)
   const setCameraWakeCalibration = useSettingsStore((s) => s.setCameraWakeCalibration)
   const setCameraWakeThreshold   = useSettingsStore((s) => s.setCameraWakeThreshold)
-  const setPassiveDaySettings    = useSettingsStore((s) => s.setPassiveDaySettings)
-  const setActiveDaySettings     = useSettingsStore((s) => s.setActiveDaySettings)
 
   const isCalibrated = background !== null
 
@@ -73,6 +63,10 @@ export default function CameraWakeSettings() {
   // sampling / testing loops, and separate from the live watcher's instance.
   const bgRef       = useRef<DetectorState | null>(null)
   const prevOverRef = useRef(false)
+  // False once this tab unmounts (the user switched tabs). Guards the async
+  // getUserMedia call so a stream that resolves after unmount is released
+  // instead of leaking an open camera.
+  const mountedRef  = useRef(true)
 
   // ── Camera helpers ─────────────────────────────────────────────────────────────
 
@@ -83,6 +77,10 @@ export default function CameraWakeSettings() {
         video: { width: { ideal: 640 }, height: { ideal: 480 } },
         audio: false,
       })
+      if (!mountedRef.current) {
+        stream.getTracks().forEach((t) => t.stop())
+        return false
+      }
       streamRef.current = stream
       // NOTE: don't try to attach to videoRef here. startCamera runs while
       // phase is still 'idle', and the <video> element isn't rendered until
@@ -142,9 +140,16 @@ export default function CameraWakeSettings() {
 
   // ── Cleanup on unmount ─────────────────────────────────────────────────────────
 
+  // Switching Settings tabs unmounts this panel, possibly mid-wizard. The phase
+  // effects below clear their own intervals; this releases the camera, the
+  // red-border hold timer and flags any in-flight getUserMedia as stale. The
+  // test-mode window border is rendered by this component, so it goes too.
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
       activeRef.current = false
+      if (motionHotTimerRef.current) { clearTimeout(motionHotTimerRef.current); motionHotTimerRef.current = null }
       stopCamera()
     }
   }, [stopCamera])
@@ -295,19 +300,6 @@ export default function CameraWakeSettings() {
     letterSpacing: '0.05em',
   }
 
-  const inputStyle = {
-    background: 'var(--input-bg)',
-    border: '1px solid var(--input-border)',
-    color: 'var(--text-primary)',
-  }
-
-  const cardStyle = {
-    background: 'var(--card-bg)',
-    border: '1px solid var(--card-border)',
-    borderRadius: '0.75rem',
-    padding: '1rem',
-  }
-
   // ── Score bar ───────────────────────────────────────────────────────────────────
 
   const ScoreBar = ({ score, thresh, label }: { score: number; thresh: number; label: string }) => {
@@ -373,175 +365,16 @@ export default function CameraWakeSettings() {
         </>
       )}
 
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Camera Wake</h2>
-
-      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        Uses a USB camera to detect presence and automatically manage screen and standby behaviour.
-        All detection runs locally — no cloud processing.
-      </p>
-
-      {/* ── Master toggle ─────────────────────────────────────────────────────── */}
-      <div className="space-y-2">
-        <p style={labelStyle}>Enable</p>
-        <div className="flex gap-2">
-          {([true, false] as const).map((v) => (
-            <button
-              key={String(v)}
-              onClick={() => setCameraWakeEnabled(v)}
-              className="px-5 py-2.5 rounded-xl font-semibold text-sm transition-colors min-h-[44px]"
-              style={{
-                background: enabled === v ? '#3b82f6' : 'var(--card-bg)',
-                border: `1px solid ${enabled === v ? '#3b82f6' : 'var(--card-border)'}`,
-                color: enabled === v ? '#fff' : 'var(--text-primary)',
-              }}
-            >
-              {v ? 'Enabled' : 'Disabled'}
-            </button>
-          ))}
+      {/* Calibration works either way, but the result only matters with Camera Wake on */}
+      {!enabled && (
+        <div
+          className="text-sm rounded-lg px-3 py-2"
+          style={{ background: 'rgba(245,158,11,0.1)', border: '1px solid rgba(245,158,11,0.3)', color: 'var(--text-secondary)' }}
+        >
+          Camera Wake is turned off. You can still calibrate and test here; turn it on in the
+          <strong> Camera Wake</strong> tab for the camera to wake the screen.
         </div>
-      </div>
-
-      {/* ── Deep Sleep ─────────────────────────────────────────────────────────── */}
-      <div className="space-y-3">
-        <p style={labelStyle}>Deep Sleep</p>
-        <div style={cardStyle} className="space-y-3">
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            Camera and screen off. Touch anywhere to wake. Ideal for overnight hours.
-          </p>
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Starts at</p>
-              <input
-                type="time"
-                value={deepSleepStart}
-                onChange={(e) => setDeepSleepSchedule(e.target.value, deepSleepEnd)}
-                className="w-full px-3 py-2 rounded-xl text-sm outline-none min-h-[44px]"
-                style={inputStyle}
-              />
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Ends at</p>
-              <input
-                type="time"
-                value={deepSleepEnd}
-                onChange={(e) => setDeepSleepSchedule(deepSleepStart, e.target.value)}
-                className="w-full px-3 py-2 rounded-xl text-sm outline-none min-h-[44px]"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-            Supports overnight windows (e.g. 21:00 → 06:00 crossing midnight).
-          </p>
-
-          {/* Manual sleep buttons. Both auto-clear on touch wake. */}
-          <div className="grid grid-cols-1 gap-2">
-            <button
-              onClick={() => {
-                // Standby only — slideshow plays, backlight follows the
-                // normal passiveBacklightOffMinutes timer (or immediate
-                // if the deep-sleep window happens to be active right now).
-                useUIStore.getState().setMode('standby', 'sleep-button')
-              }}
-              className="w-full px-5 py-3 rounded-xl font-semibold text-sm min-h-[48px] transition-colors"
-              style={{ background: '#3b82f6', color: '#fff' }}
-              title="Drop into slideshow. Backlight stays on until the normal sleep timer fires."
-            >
-              Sleep now
-            </button>
-            <button
-              onClick={() => {
-                // Standby + force backlight off immediately, regardless of
-                // the deep-sleep schedule. Equivalent to being inside the
-                // deep-sleep window for one cycle.
-                useUIStore.getState().setForceDeepSleep(true)
-                useUIStore.getState().setMode('standby', 'deep-sleep-button')
-              }}
-              className="w-full px-5 py-3 rounded-xl font-semibold text-sm min-h-[48px] transition-colors"
-              style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: 'var(--text-primary)' }}
-              title="Slideshow + backlight off immediately. Touch screen to wake."
-            >
-              Deep Sleep Now
-            </button>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Passive Day ────────────────────────────────────────────────────────── */}
-      <div className="space-y-3">
-        <p style={labelStyle}>Passive Day</p>
-        <div style={cardStyle} className="space-y-4">
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            Default daytime mode. While in standby the slideshow stays lit as long as the room is
-            occupied; once it goes empty the screen turns off after the delay below.
-            Switches to Active Day after sustained motion.
-          </p>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Turn screen off after room empty for (minutes)</p>
-              <input
-                type="number"
-                min={1}
-                max={120}
-                value={passiveBacklightOffMinutes}
-                onChange={(e) => setPassiveDaySettings(Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl text-sm outline-none min-h-[44px]"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Active Day ─────────────────────────────────────────────────────────── */}
-      <div className="space-y-3">
-        <p style={labelStyle}>Active Day</p>
-        <div style={cardStyle} className="space-y-4">
-          <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-            Triggered automatically when continuous motion is detected for several seconds.
-            The screen stays lit while the room is occupied. Returns to Passive Day after a period without sustained motion.
-          </p>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div className="space-y-1.5">
-              <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>Return to Passive after (minutes)</p>
-              <input
-                type="number"
-                min={1}
-                max={120}
-                value={activeHoldMinutes}
-                onChange={(e) => setActiveDaySettings(motionSustainSeconds, Number(e.target.value))}
-                className="w-full px-3 py-2 rounded-xl text-sm outline-none min-h-[44px]"
-                style={inputStyle}
-              />
-            </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              Trigger: sustained motion for (seconds)
-            </p>
-            <div className="flex items-center gap-3">
-              <input
-                type="range"
-                min={2}
-                max={15}
-                step={1}
-                value={motionSustainSeconds}
-                onChange={(e) => setActiveDaySettings(Number(e.target.value), activeHoldMinutes)}
-                className="flex-1 accent-blue-500"
-              />
-              <span className="text-sm font-semibold tabular-nums w-12 text-right" style={{ color: 'var(--text-primary)' }}>
-                {motionSustainSeconds}s
-              </span>
-            </div>
-            <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-              A quick walk-past won't trigger — only sustained presence (e.g. cooking, working nearby).
-            </p>
-          </div>
-        </div>
-      </div>
+      )}
 
       {/* ── Camera preview (shown during wizard) ─────────────────────────────── */}
       {showCamera && (

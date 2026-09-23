@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { usePhotos } from '../../hooks/usePhotos'
 import { useSettingsStore } from '../../store/settings.slice'
 import type { SlideshowSortOrder } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 function parseDateFromFilename(filename: string): number {
   const m = filename.match(/(\d{4})[_\-]?(\d{2})[_\-]?(\d{2})/)
@@ -72,7 +73,10 @@ export default function PhotosPage() {
           <circle cx="8.5" cy="8.5" r="1.5" />
           <path strokeLinecap="round" d="M21 15l-5-5L5 21" />
         </svg>
-        <p className="text-sm">No photos found — set your photo folder in Settings</p>
+        <p className="text-sm">
+          No photos found. Set your photo folder in{' '}
+          <SettingsLink category="photos" tab="sources">Settings › Photos › Sources</SettingsLink>
+        </p>
       </div>
     )
   }

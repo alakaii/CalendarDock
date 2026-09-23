@@ -8,6 +8,7 @@ import {
   useDeleteTask
 } from '../../hooks/useGoogleTasks'
 import type { GTaskList } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 // ---------- Shared task row ----------
 function TaskRow({
@@ -115,7 +116,11 @@ function GoogleListsView() {
         <svg className="w-12 h-12 opacity-30" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.2}>
           <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
         </svg>
-        <p className="text-sm">Connect a Google account in Settings to see your Tasks</p>
+        <p className="text-sm">
+          Connect a Google account in{' '}
+          <SettingsLink category="calendar" tab="connection">Settings › Calendar › Connection</SettingsLink>{' '}
+          to see your Tasks
+        </p>
       </div>
     )
   }
@@ -135,7 +140,7 @@ function GoogleListsView() {
         ) : taskLists.length === 0 ? (
           <p className="text-xs text-center py-8 px-3 leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
             {listsFilter === 'selected'
-              ? 'No lists selected — go to Settings → Lists to choose which to show.'
+              ? <>No lists selected. Go to <SettingsLink category="household" tab="lists">Settings › Household › Lists</SettingsLink> to choose which to show.</>
               : reservedIds.size > 0
               ? `No lists available — ${reservedIds.size} list${reservedIds.size > 1 ? 's are' : ' is'} reserved by Chores or Meals.`
               : 'No task lists found — create one in Google Tasks on your phone first.'}

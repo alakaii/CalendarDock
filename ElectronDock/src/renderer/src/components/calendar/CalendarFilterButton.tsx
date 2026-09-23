@@ -11,7 +11,7 @@ import { useUIStore } from '../../store/ui.slice'
  *
  * State model:
  *   - settings.calendarPreferences[id].visible — long-lived "is this calendar
- *     enabled at all?" flag set in Settings → Calendars. Calendars with this
+ *     enabled at all?" flag set in Settings › Calendar › Visibility. Calendars with this
  *     flag false don't appear in the dropdown.
  *   - ui.chipHiddenIds — transient on/off toggle set from this dropdown (and
  *     used by FullCalendar to filter events). Persists for the session only.
@@ -41,7 +41,7 @@ export default function CalendarFilterButton() {
     }
   }, [open])
 
-  // Only calendars enabled in Settings → Calendars appear in the picker
+  // Only calendars enabled in Settings › Calendar › Visibility appear in the picker
   const enabled = calendars.filter((c) => calendarPreferences[c.id]?.visible !== false)
   const sorted  = [...enabled].sort((a, b) => {
     const ia = calendarOrder.indexOf(a.id)

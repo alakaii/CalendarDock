@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { TouchButton } from '../shared/TouchButton'
 import type { CalendarListItem } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 interface AddEventModalProps {
   defaultDate: string
@@ -90,7 +91,8 @@ export default function AddEventModal({ defaultDate, calendars, onClose }: AddEv
           {/* Calendar selector */}
           {selectableCalendars.length === 0 ? (
             <p className="text-sm text-red-500">
-              No writable calendars — make sure calendars are loaded in Settings → Calendars.
+              No writable calendars. Make sure calendars are connected and visible in{' '}
+              <SettingsLink category="calendar" tab="visibility" onNavigate={onClose}>Settings › Calendar › Visibility</SettingsLink>.
             </p>
           ) : (
             <select

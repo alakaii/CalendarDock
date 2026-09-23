@@ -54,8 +54,6 @@ export default function ClocksSettings() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h3 className="text-lg font-semibold" style={labelStyle}>Clocks</h3>
-
       {/* ── Header clock zone ──────────────────────────────────────── */}
       <section className="space-y-3">
         <div>

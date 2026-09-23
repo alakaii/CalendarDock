@@ -7,6 +7,7 @@ import {
   useDeleteTask
 } from '../../hooks/useGoogleTasks'
 import type { ChoresList } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 // ── Shared checklist item row ─────────────────────────────────────────────────
 
@@ -161,7 +162,8 @@ function GoogleChoreList({ choresList }: { choresList: ChoresList }) {
     return (
       <div className="flex items-center justify-center h-full px-8">
         <p className="text-sm text-center" style={{ color: 'var(--text-secondary)' }}>
-          No Google Tasks list linked to "{choresList.name}". Go to Settings → Chores to link one.
+          No Google Tasks list linked to "{choresList.name}". Go to{' '}
+          <SettingsLink category="household" tab="chores">Settings › Household › Chores</SettingsLink> to link one.
         </p>
       </div>
     )
@@ -254,7 +256,8 @@ export default function ChoresPage() {
       <div className="flex items-center justify-center h-full px-8"
            style={{ background: 'var(--bg-base)' }}>
         <p className="text-sm text-center" style={{ color: 'var(--text-secondary)' }}>
-          No chore lists configured. Go to Settings → Chores to add one.
+          No chore lists configured. Go to{' '}
+          <SettingsLink category="household" tab="chores">Settings › Household › Chores</SettingsLink> to add one.
         </p>
       </div>
     )

@@ -199,8 +199,6 @@ export default function TeslaSettings() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Powerwall</h2>
-
       {/* Connection-mode selector */}
       <div className="space-y-3">
         <p style={labelStyle}>Connection</p>

@@ -32,8 +32,6 @@ export default function SprinklerSettings() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Sprinklers</h2>
-
       <div className="space-y-2">
         <p style={labelStyle}>Rachio API Key</p>
         <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>

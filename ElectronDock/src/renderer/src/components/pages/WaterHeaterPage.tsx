@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useSettingsStore } from '../../store/settings.slice'
 import type { RinnaiDevice } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 const TEMP_MIN = 90
 const TEMP_MAX = 140
@@ -206,7 +207,9 @@ export default function WaterHeaterPage() {
         <p className="text-base font-semibold text-center" style={{ color: 'var(--text-primary)' }}>
           Rinnai account not configured
         </p>
-        <p className="text-sm text-center">Go to Settings → Water Heater to add your credentials.</p>
+        <p className="text-sm text-center">
+          Go to <SettingsLink category="home" tab="waterheater">Settings › Home Systems › Water Heater</SettingsLink> to add your credentials.
+        </p>
       </div>
     )
   }

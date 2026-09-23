@@ -17,9 +17,10 @@ import {
   arrayMove,
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
-import { useCalendars } from '../../hooks/useCalendars'
-import { useSettingsStore } from '../../store/settings.slice'
-import type { CalendarListItem, CalendarPreference, CalendarSwipeDirection } from '../../../../preload/types'
+import { useCalendars } from '../../../hooks/useCalendars'
+import { useSettingsStore } from '../../../store/settings.slice'
+import type { CalendarListItem, CalendarPreference } from '../../../../../preload/types'
+import SettingsLink from '../SettingsLink'
 
 // ── Drag-handle icon ──────────────────────────────────────────────────────────
 const GripIcon = () => (
@@ -214,52 +215,9 @@ function SortableRow({
   )
 }
 
-// ── Swipe direction picker ───────────────────────────────────────────────────
-const SWIPE_DIRECTIONS: { value: CalendarSwipeDirection; label: string }[] = [
-  { value: 'horizontal', label: 'Left / Right' },
-  { value: 'vertical',   label: 'Up / Down' },
-  { value: 'both',       label: 'Both' },
-]
-
-function SwipeRow({
-  label,
-  value,
-  onChange,
-}: {
-  label: string
-  value: CalendarSwipeDirection
-  onChange: (v: CalendarSwipeDirection) => void
-}) {
-  return (
-    <div className="space-y-2">
-      <label className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-        {label}
-      </label>
-      <div className="grid grid-cols-3 gap-2">
-        {SWIPE_DIRECTIONS.map((d) => {
-          const isSel = value === d.value
-          return (
-            <button
-              key={d.value}
-              onClick={() => onChange(d.value)}
-              className="px-3 py-2 rounded-lg text-xs font-semibold border transition-colors"
-              style={{
-                background:  isSel ? 'rgba(59,130,246,0.12)' : 'var(--bg-base)',
-                borderColor: isSel ? '#3b82f6' : 'var(--border)',
-                color:       isSel ? '#3b82f6' : 'var(--text-primary)',
-              }}
-            >
-              {d.label}
-            </button>
-          )
-        })}
-      </div>
-    </div>
-  )
-}
-
 // ── Main component ────────────────────────────────────────────────────────────
-export default function CalendarSelector() {
+/** Calendar › Visibility: order, show/hide and color overrides per calendar. */
+export default function CalendarVisibilitySettings() {
   const { data: calendars = [], isLoading, isError, error, refetch } = useCalendars()
   const calendarPreferences        = useSettingsStore((s) => s.calendarPreferences)
   const calendarOrder              = useSettingsStore((s) => s.calendarOrder)
@@ -267,9 +225,6 @@ export default function CalendarSelector() {
   const setAllCalendarsVisible     = useSettingsStore((s) => s.setAllCalendarsVisible)
   const setCalendarOrder           = useSettingsStore((s) => s.setCalendarOrder)
   const setCalendarColorOverride   = useSettingsStore((s) => s.setCalendarColorOverride)
-  const calendarSwipeWeek          = useSettingsStore((s) => s.calendarSwipeWeek)
-  const calendarSwipeMonth         = useSettingsStore((s) => s.calendarSwipeMonth)
-  const setCalendarSwipe           = useSettingsStore((s) => s.setCalendarSwipe)
   const accounts                   = useSettingsStore((s) => s.accounts)
 
   const [expandedId, setExpandedId] = useState<string | null>(null)
@@ -333,7 +288,6 @@ export default function CalendarSelector() {
     const isApiDisabled = msg.includes('has not been used') || msg.includes('disabled') || msg.includes('API')
     return (
       <div className="space-y-3 max-w-lg">
-        <h3 className="text-lg font-semibold" style={labelStyle}>Calendars</h3>
         <div className="rounded-xl p-4" style={{ background: 'rgba(239,68,68,0.08)', border: '1px solid rgba(239,68,68,0.25)' }}>
           <p className="text-sm font-semibold text-red-500 mb-1">Failed to load calendars</p>
           <p className="text-xs" style={subStyle}>{msg}</p>
@@ -355,7 +309,12 @@ export default function CalendarSelector() {
   }
 
   if (accounts.length === 0) {
-    return <p className="text-sm" style={subStyle}>No accounts connected. Add one in Accounts.</p>
+    return (
+      <p className="text-sm" style={subStyle}>
+        No accounts connected. Add one in{' '}
+        <SettingsLink category="calendar" tab="connection">Calendar › Connection</SettingsLink>.
+      </p>
+    )
   }
 
   if (calendars.length === 0) {
@@ -371,8 +330,6 @@ export default function CalendarSelector() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h3 className="text-lg font-semibold" style={labelStyle}>Calendars</h3>
-
       {/* ── Calendar list (sort + visibility + colors) ────────────── */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
@@ -429,26 +386,6 @@ export default function CalendarSelector() {
             </div>
           </SortableContext>
         </DndContext>
-      </section>
-
-      {/* ── Swipe direction ─────────────────────────────────────── */}
-      <section className="space-y-4">
-        <div>
-          <label className="text-sm font-medium" style={labelStyle}>Swipe to navigate</label>
-          <p className="text-xs mt-0.5" style={subStyle}>
-            Direction(s) that move to the previous / next week or month.
-          </p>
-        </div>
-        <SwipeRow
-          label="Week view"
-          value={calendarSwipeWeek}
-          onChange={(v) => setCalendarSwipe('week', v)}
-        />
-        <SwipeRow
-          label="Month view"
-          value={calendarSwipeMonth}
-          onChange={(v) => setCalendarSwipe('month', v)}
-        />
       </section>
     </div>
   )

@@ -14,6 +14,7 @@ import {
   diffHours,
   formatDiffHours,
 } from '../../utils/timezones'
+import SettingsLink from '../settings/SettingsLink'
 
 // ── Weather emoji map ─────────────────────────────────────────────────────────
 const weatherEmoji: Record<string, string> = {
@@ -97,7 +98,7 @@ export default function AppHeader() {
   const now = useTime()
   const { data: weather } = useWeather()
 
-  // ── Header image (set via Settings → General) ──
+  // ── Header image (set via Settings › General › Images) ──
   const [headerImage, setHeaderImage] = useState<string | null>(
     () => localStorage.getItem(HEADER_IMAGE_KEY)
   )
@@ -385,7 +386,10 @@ export default function AppHeader() {
                 </div>
                 {additionalZones.length === 0 && (
                   <p className="mt-6 text-xs italic text-center" style={{ color: 'var(--text-secondary)' }}>
-                    Add more clocks in Settings → Clocks.
+                    Add more clocks in{' '}
+                    <SettingsLink category="general" tab="clocks" onNavigate={() => setClocksOpen(false)}>
+                      Settings › General › Clocks
+                    </SettingsLink>.
                   </p>
                 )}
               </div>

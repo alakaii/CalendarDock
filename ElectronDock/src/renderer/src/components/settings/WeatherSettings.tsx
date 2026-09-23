@@ -33,12 +33,6 @@ export default function WeatherSettings() {
 
   return (
     <div className="space-y-6 max-w-lg">
-      <h3 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Weather</h3>
-
-      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-        To set up the API key, go to <strong>Accounts</strong>.
-      </p>
-
       {/* Location */}
       <div>
         <label className="block text-sm font-medium mb-1.5" style={{ color: 'var(--text-secondary)' }}>
@@ -82,6 +76,111 @@ export default function WeatherSettings() {
       <TouchButton variant="primary" onClick={handleSave} disabled={saving} className="w-full">
         {saving ? 'Saving…' : 'Save Weather Settings'}
       </TouchButton>
+
+      <div style={{ borderTop: '1px solid var(--border)', paddingTop: '1.5rem' }}>
+        <WeatherApiKeySection />
+      </div>
+    </div>
+  )
+}
+
+// ── API key ───────────────────────────────────────────────────────────────────
+
+const labelStyle = {
+  color: 'var(--text-secondary)',
+  fontSize: '0.8rem',
+  fontWeight: 600 as const,
+  textTransform: 'uppercase' as const,
+  letterSpacing: '0.05em',
+}
+
+const keyInputStyle = {
+  background: 'var(--input-bg)',
+  border: '1px solid var(--input-border)',
+  color: 'var(--text-primary)',
+}
+
+const cardStyle = {
+  background: 'var(--card-bg)',
+  border: '1px solid var(--card-border)',
+  borderRadius: '0.75rem',
+  padding: '1rem',
+}
+
+/** OpenWeatherMap API key, shown below the location and units. */
+function WeatherApiKeySection() {
+  // The key stays in the main process — only "is one saved" crosses.
+  const keySaved     = useSettingsStore((s) => s.configured.weatherApiKey)
+  const loadSettings = useSettingsStore((s) => s.loadFromMain)
+
+  const [changingKey, setChangingKey] = useState(!keySaved)
+  const [apiKey, setApiKey]           = useState('')
+  const [saved, setSaved]             = useState(false)
+
+  const handleSave = async () => {
+    if (!apiKey.trim()) return
+    await window.api.settings.setWeatherApiKey(apiKey.trim())
+    setApiKey('')
+    setChangingKey(false)
+    await loadSettings()
+    setSaved(true)
+    setTimeout(() => setSaved(false), 2500)
+  }
+
+  const handleRemove = async () => {
+    await window.api.settings.setWeatherApiKey('', true)
+    setApiKey('')
+    setChangingKey(true)
+    await loadSettings()
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <p style={labelStyle}>OpenWeatherMap API key</p>
+        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          Used for current conditions and the forecast.
+        </p>
+      </div>
+
+      {keySaved && !changingKey ? (
+        <div className="flex items-center justify-between rounded-xl px-4 py-3 min-h-[44px]" style={cardStyle}>
+          <span className="text-sm text-green-500 font-medium">✓ API key configured</span>
+          <div className="flex items-center gap-3">
+            <button onClick={() => setChangingKey(true)} className="text-xs font-medium" style={{ color: '#3b82f6' }}>
+              Change
+            </button>
+            <button onClick={handleRemove} className="text-xs font-medium" style={{ color: '#ef4444' }}>
+              Remove
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-2">
+          <input
+            type="password"
+            value={apiKey}
+            onChange={(e) => setApiKey(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleSave()}
+            placeholder={keySaved ? 'Saved. Enter a new value to replace it' : 'Paste your API key from openweathermap.org'}
+            className="w-full rounded-xl px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500 min-h-[44px]"
+            style={keyInputStyle}
+          />
+          <div className="flex items-center gap-3">
+            <TouchButton variant="primary" onClick={handleSave} disabled={!apiKey.trim()} className="flex-1">
+              {saved ? '✓ Saved' : 'Save API Key'}
+            </TouchButton>
+            {keySaved && (
+              <button onClick={() => { setChangingKey(false); setApiKey('') }} className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+                Cancel
+              </button>
+            )}
+          </div>
+          <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+            Free key at <span className="text-blue-500">openweathermap.org</span> — may take ~10 min to activate after signup.
+          </p>
+        </div>
+      )}
     </div>
   )
 }

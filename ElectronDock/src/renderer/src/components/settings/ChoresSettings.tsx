@@ -57,13 +57,10 @@ export default function ChoresSettings() {
     ))
   }
 
-  const sectionStyle = { color: 'var(--text-primary)' }
   const labelStyle   = { color: 'var(--text-secondary)', fontSize: '0.8rem', fontWeight: 600, textTransform: 'uppercase' as const, letterSpacing: '0.05em' }
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h2 className="text-xl font-bold" style={sectionStyle}>Chores</h2>
-
       <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
         Each chore list works offline by default. Optionally link any list to a Google Tasks list
         to sync tasks with Google — each list can be independently local or Google-backed.

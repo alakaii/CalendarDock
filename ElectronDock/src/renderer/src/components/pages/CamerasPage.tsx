@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 import { useSettingsStore } from '../../store/settings.slice'
 import type { WyzeCamera, RingCameraInfo } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 function WyzeTile({ camera }: { camera: WyzeCamera }) {
   const [streamUrl, setStreamUrl] = useState<string | null>(null)
@@ -174,7 +175,10 @@ export default function CamerasPage() {
         </svg>
         <div className="text-center space-y-1">
           <p className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>No cameras configured</p>
-          <p className="text-sm">Add Wyze cameras under Settings → Cameras, or connect Ring under Settings → Ring.</p>
+          <p className="text-sm">
+            Add Wyze cameras under <SettingsLink category="cameras" tab="wyze">Settings › Cameras › Wyze</SettingsLink>,
+            or connect Ring under <SettingsLink category="cameras" tab="ring">Settings › Cameras › Ring</SettingsLink>.
+          </p>
         </div>
       </div>
     )

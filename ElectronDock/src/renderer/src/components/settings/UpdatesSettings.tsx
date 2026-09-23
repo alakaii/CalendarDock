@@ -54,8 +54,6 @@ export default function UpdatesSettings() {
 
   return (
     <div className="space-y-8 max-w-lg">
-      <h2 className="text-lg font-semibold" style={{ color: 'var(--text-primary)' }}>Updates</h2>
-
       {/* Current version */}
       <section className="space-y-2">
         <label className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>

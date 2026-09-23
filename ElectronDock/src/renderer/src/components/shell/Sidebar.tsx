@@ -587,7 +587,7 @@ export default function Sidebar() {
   const rinnaiDevices = qc.getQueryData<RinnaiDevice[]>(['rinnai-devices']) ?? []
   const recircActive  = rinnaiDevices.some((d) => d.recirculationEnabled)
 
-  // ── Sidebar background image (managed in Settings → General) ──
+  // ── Sidebar background image (managed in Settings › General › Images) ──
   const [sidebarImageRaw, setSidebarImage] = useState<string | null>(
     () => localStorage.getItem(SIDEBAR_IMAGE_KEY)
   )

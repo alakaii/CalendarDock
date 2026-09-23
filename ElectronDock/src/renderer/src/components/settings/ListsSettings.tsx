@@ -1,5 +1,6 @@
 import { useSettingsStore } from '../../store/settings.slice'
 import { useGoogleTaskLists } from '../../hooks/useGoogleTasks'
+import SettingsLink from './SettingsLink'
 
 export default function ListsSettings() {
   const accounts              = useSettingsStore((s) => s.accounts)
@@ -38,8 +39,6 @@ export default function ListsSettings() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Lists</h2>
-
       {/* Mode toggle */}
       <div className="space-y-2">
         <p style={labelStyle}>Data source</p>
@@ -61,7 +60,8 @@ export default function ListsSettings() {
         </div>
         {listsMode === 'google' && accounts.length === 0 && (
           <p className="text-sm mt-1" style={{ color: '#f59e0b' }}>
-            No Google accounts connected — add one in Accounts settings.
+            No Google accounts connected. Add one in{' '}
+            <SettingsLink category="calendar" tab="connection">Settings › Calendar › Connection</SettingsLink>.
           </p>
         )}
       </div>

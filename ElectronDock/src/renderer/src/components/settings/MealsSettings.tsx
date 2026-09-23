@@ -1,5 +1,6 @@
 import { useSettingsStore } from '../../store/settings.slice'
 import { useGoogleTaskLists } from '../../hooks/useGoogleTasks'
+import SettingsLink from './SettingsLink'
 
 /** Reusable task-list selector row used for both Meals Tasks and Fridge Panels. */
 function TaskListSelector({
@@ -54,7 +55,8 @@ function TaskListSelector({
 
       {accounts.length === 0 ? (
         <p className="text-sm" style={{ color: '#f59e0b' }}>
-          No Google accounts connected — add one in Accounts settings.
+          No Google accounts connected. Add one in{' '}
+          <SettingsLink category="calendar" tab="connection">Settings › Calendar › Connection</SettingsLink>.
         </p>
       ) : isLoading ? (
         <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Loading…</p>
@@ -135,8 +137,6 @@ export default function MealsSettings() {
 
   return (
     <div className="space-y-10 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Meals</h2>
-
       {/* ── Meals Tasks tab ── */}
       <TaskListSelector
         label="Meal planner — Tasks tab (optional)"

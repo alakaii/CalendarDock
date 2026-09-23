@@ -1,21 +1,37 @@
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { TouchButton } from '../shared/TouchButton'
-import { useSettingsStore } from '../../store/settings.slice'
+import { useSettingsStore } from '../../../store/settings.slice'
+import { TouchButton } from '../../shared/TouchButton'
 
-export default function AccountManager() {
+const labelStyle = {
+  color: 'var(--text-secondary)',
+  fontSize: '0.8rem',
+  fontWeight: 600 as const,
+  textTransform: 'uppercase' as const,
+  letterSpacing: '0.05em',
+}
+
+const cardStyle = {
+  background: 'var(--card-bg)',
+  border: '1px solid var(--card-border)',
+  borderRadius: '0.75rem',
+  padding: '1rem',
+}
+
+/** Calendar › Connection: Google account sign-in (Calendar and Tasks). */
+export default function GoogleConnection() {
   const queryClient = useQueryClient()
   const loadSettings = useSettingsStore((s) => s.loadFromMain)
   const [adding, setAdding] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError]   = useState<string | null>(null)
 
   const { data: accounts = [], refetch } = useQuery({
     queryKey: ['accounts'],
-    queryFn: () => window.api.auth.listAccounts(),
-    staleTime: 0
+    queryFn:  () => window.api.auth.listAccounts(),
+    staleTime: 0,
   })
 
-  const handleAddAccount = async () => {
+  const handleAdd = async () => {
     setAdding(true)
     setError(null)
     try {
@@ -30,7 +46,7 @@ export default function AccountManager() {
     }
   }
 
-  const handleRemoveAccount = async (accountId: string) => {
+  const handleRemove = async (accountId: string) => {
     try {
       await window.api.auth.removeAccount(accountId)
       await refetch()
@@ -43,10 +59,16 @@ export default function AccountManager() {
   }
 
   return (
-    <div className="max-w-lg">
-      <h3 className="text-lg font-semibold mb-4" style={{ color: 'var(--text-primary)' }}>Google Accounts</h3>
+    <div className="space-y-4 max-w-xl">
+      <div className="space-y-1">
+        <p style={labelStyle}>Google accounts</p>
+        <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+          Connect Google accounts for Calendar. The same accounts also power Chores, Meals and
+          Lists when those are linked to Google Tasks.
+        </p>
+      </div>
 
-      <div className="space-y-3 mb-6">
+      <div className="space-y-2">
         {accounts.length === 0 && (
           <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>No accounts connected yet.</p>
         )}
@@ -54,7 +76,7 @@ export default function AccountManager() {
           <div
             key={account.id}
             className="flex items-center gap-3 rounded-xl p-3"
-            style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)' }}
+            style={cardStyle}
           >
             {account.photoUrl ? (
               <img src={account.photoUrl} alt="" className="w-10 h-10 rounded-full flex-shrink-0" />
@@ -64,37 +86,24 @@ export default function AccountManager() {
               </div>
             )}
             <div className="flex-1 min-w-0">
-              <div className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>
-                {account.displayName}
-              </div>
-              <div className="text-sm truncate" style={{ color: 'var(--text-secondary)' }}>
-                {account.email}
-              </div>
+              <div className="font-medium truncate" style={{ color: 'var(--text-primary)' }}>{account.displayName}</div>
+              <div className="text-sm truncate" style={{ color: 'var(--text-secondary)' }}>{account.email}</div>
             </div>
-            <TouchButton
-              variant="ghost"
-              onClick={() => handleRemoveAccount(account.id)}
-              className="text-red-500 hover:text-red-400 text-sm px-3 flex-shrink-0"
-            >
+            <TouchButton variant="ghost" onClick={() => handleRemove(account.id)}
+              className="text-red-500 hover:text-red-400 text-sm px-3 flex-shrink-0">
               Remove
             </TouchButton>
           </div>
         ))}
       </div>
 
-      {error && <p className="text-red-500 text-sm mb-4">{error}</p>}
+      {error && <p className="text-red-500 text-sm">{error}</p>}
 
-      <TouchButton
-        variant="primary"
-        onClick={handleAddAccount}
-        disabled={adding}
-        className="w-full"
-      >
-        {adding ? 'Opening browser...' : '+ Add Google Account'}
+      <TouchButton variant="primary" onClick={handleAdd} disabled={adding} className="w-full">
+        {adding ? 'Opening browser…' : '+ Add Google Account'}
       </TouchButton>
-
       {adding && (
-        <p className="text-sm mt-3 text-center" style={{ color: 'var(--text-secondary)' }}>
+        <p className="text-sm text-center" style={{ color: 'var(--text-secondary)' }}>
           Complete sign-in in the browser window that opened.
         </p>
       )}

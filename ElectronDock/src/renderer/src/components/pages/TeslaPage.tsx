@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useSettingsStore } from '../../store/settings.slice'
 import type { TeslaEnergyStatus } from '../../../../preload/types'
+import SettingsLink from '../settings/SettingsLink'
 
 // Fleet API "Data" tier is metered at 500 reqs/$1. 10-min polling is ~4,320
 // calls/month → ~$8.50, comfortably under the $10 dev credit. Tightening to 60s
@@ -137,9 +138,10 @@ function NotConfigured({ mode }: { mode: 'fleet' | 'local' }) {
         Tesla Powerwall not configured
       </p>
       <p className="text-sm text-center max-w-md">
+        Go to <SettingsLink category="home" tab="powerwall">Settings › Home Systems › Powerwall</SettingsLink>{' '}
         {mode === 'local'
-          ? 'Go to Settings → Powerwall and enter the Gateway Wi-Fi password for direct connect.'
-          : 'Go to Settings → Powerwall and sign in with Tesla.'}
+          ? 'and enter the Gateway Wi-Fi password for direct connect.'
+          : 'and sign in with Tesla.'}
       </p>
     </div>
   )

@@ -6,6 +6,7 @@ import {
   useSetTaskComplete,
   useDeleteTask
 } from '../../hooks/useGoogleTasks'
+import SettingsLink from '../settings/SettingsLink'
 
 // dayOfWeek: 0=Sun, 1=Mon, 2=Tue … 6=Sat (matches JS Date.getDay())
 const DAYS: { short: string; long: string; dow: number }[] = [
@@ -485,7 +486,8 @@ function TasksTab() {
     return (
       <div className="flex items-center justify-center h-full px-8">
         <p className="text-sm text-center" style={{ color: 'var(--text-secondary)' }}>
-          No Google Tasks list linked. Go to Settings → Meals to link one.
+          No Google Tasks list linked. Go to{' '}
+          <SettingsLink category="household" tab="meals">Settings › Household › Meals</SettingsLink> to link one.
         </p>
       </div>
     )

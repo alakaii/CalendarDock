@@ -1,5 +1,12 @@
 import { create } from 'zustand'
 import type { AppPage } from '../../../preload/types'
+import {
+  DEFAULT_SETTINGS_CATEGORY,
+  DEFAULT_SETTINGS_TABS,
+  type SettingsCategory,
+  type SettingsTabOf,
+  type SettingsTabSelection,
+} from '../components/settings/settingsNav'
 
 type AppMode = 'app' | 'standby'
 export type DayMode = 'passive' | 'active'
@@ -52,6 +59,10 @@ interface UIState {
    * guarantee it never gets stuck on.
    */
   whiteboxPreview: boolean
+  /** Settings sidebar category currently shown on the settings page. */
+  settingsCategory: SettingsCategory
+  /** Last tab viewed in each settings category, restored when returning to it. */
+  settingsTabs: SettingsTabSelection
   /** cause is an optional low-noise label for the journal (e.g. 'inactivity-timer'). */
   setMode: (mode: AppMode, cause?: string) => void
   setPage: (page: AppPage) => void
@@ -62,6 +73,14 @@ interface UIState {
   setCalendarDate: (date: Date) => void
   setCalendarView: (view: CalView) => void
   setWhiteboxPreview: (active: boolean) => void
+  setSettingsCategory: (category: SettingsCategory) => void
+  setSettingsTab: <C extends SettingsCategory>(category: C, tab: SettingsTabOf<C>) => void
+  /**
+   * Navigate to the settings page, optionally jumping to a category and tab
+   * (used by deep links such as "Settings › Home Systems › Sprinklers").
+   * With no arguments it reopens wherever the user last was.
+   */
+  openSettings: <C extends SettingsCategory>(category?: C, tab?: SettingsTabOf<C>) => void
 }
 
 export const useUIStore = create<UIState>((set) => ({
@@ -75,6 +94,8 @@ export const useUIStore = create<UIState>((set) => ({
   calendarDate: new Date(),
   calendarView: 'timeGridWeek',
   whiteboxPreview: false,
+  settingsCategory: DEFAULT_SETTINGS_CATEGORY,
+  settingsTabs: DEFAULT_SETTINGS_TABS,
   // Mode change auto-clears the manual deep-sleep override on wake to 'app'.
   // Anything else (going back into standby on its own from the inactivity
   // timer) leaves the flag alone — but it should already be false there,
@@ -118,4 +139,14 @@ export const useUIStore = create<UIState>((set) => ({
   setCalendarDate: (calendarDate) => set({ calendarDate }),
   setCalendarView: (calendarView) => set({ calendarView }),
   setWhiteboxPreview: (whiteboxPreview) => set({ whiteboxPreview }),
+  setSettingsCategory: (settingsCategory) => set({ settingsCategory }),
+  setSettingsTab: (category, tab) =>
+    set((s) => ({ settingsTabs: { ...s.settingsTabs, [category]: tab } })),
+  openSettings: (category, tab) =>
+    set((s) => ({
+      activePage: 'settings',
+      mode: 'app',
+      ...(category ? { settingsCategory: category } : {}),
+      ...(category && tab ? { settingsTabs: { ...s.settingsTabs, [category]: tab } } : {}),
+    })),
 }))

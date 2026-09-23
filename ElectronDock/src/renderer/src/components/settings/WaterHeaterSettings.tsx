@@ -41,8 +41,6 @@ export default function WaterHeaterSettings() {
 
   return (
     <div className="space-y-8 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Water Heater</h2>
-
       <div className="space-y-2">
         <p style={labelStyle}>Rinnai Control-R account</p>
         <p className="text-sm leading-relaxed" style={{ color: 'var(--text-secondary)' }}>
@@ -58,6 +56,7 @@ export default function WaterHeaterSettings() {
           <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
             {passwordSaved ? 'Password saved' : 'No password saved'}
           </p>
+          {saved && <p className="text-xs text-green-500">✓ Credentials saved</p>}
           <div className="flex gap-4 pt-1">
             <button
               onClick={() => { setEditing(true); setPassword('') }}

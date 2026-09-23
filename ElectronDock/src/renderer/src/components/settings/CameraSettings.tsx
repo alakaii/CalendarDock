@@ -180,8 +180,6 @@ export default function CameraSettings() {
 
   return (
     <div className="space-y-6 max-w-xl">
-      <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Cameras</h2>
-
       {/* ── Wyze Bridge control panel ── */}
       <div className="rounded-xl p-4 space-y-4" style={cardStyle}>
         <div className="flex items-center justify-between">
