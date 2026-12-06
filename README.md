@@ -238,7 +238,7 @@ App icon comes from `build/icon.ico` (Windows) and `build/icon.png` (Linux).
 
 ## Deploying to the kiosk
 
-CalendarDock has a self-contained update pipeline — once a kiosk is bootstrapped, you push to `main` and the kiosk picks up the update with one tap.
+CalendarDock has a self-contained update pipeline: once a kiosk is bootstrapped, you push to `main`, sign and publish the resulting build from your own machine, and the kiosk picks up the update with one tap.
 
 ### One-time bootstrap
 
@@ -261,7 +261,7 @@ scp ElectronDock/.env <kiosk-user>@<kiosk>:~/.config/calendardock/credentials.en
 
 ### Ongoing updates
 
-Every push to `main` triggers `.github/workflows/build-release.yml`, which builds an `.amd64.deb` and publishes it as a GitHub Release tagged `v{version}-build.{run_number}`.
+Every push to `main` triggers `.github/workflows/build-release.yml`, which builds an `.amd64.deb` and attaches it to a **draft** GitHub Release named `v{version}-build.{run_number}`. A draft is invisible to kiosks. Nothing reaches any kiosk until the owner runs `ElectronDock/scripts/sign-release.sh`, which signs the `.deb`, uploads the signature to the draft and then publishes it (creating the tag). The signature has to go on before publishing because the repo uses GitHub's immutable releases: a published release cannot get new assets. Kiosks without an update keyring install whatever is published, so for them too this script is the publish step.
 
 On the kiosk, **Settings → Updates → Check Now → Install** does the rest:
 
@@ -269,7 +269,7 @@ On the kiosk, **Settings → Updates → Check Now → Install** does the rest:
 2. Calls `sudo /usr/local/bin/calendardock-self-update <deb>` (allowed via a NOPASSWD sudoers rule scoped to that exact command + `/var/lib/calendardock/spool/update.deb`, the fixed path the app downloads to)
 3. The helper copies the package somewhere only root can write, verifies the signature with `gpgv` against `/etc/calendardock/update-keyring.gpg`, then runs `dpkg -i`, re-asserts chrome-sandbox SUID, kills any orphaned processes, and restarts the systemd service
 
-If that keyring is present, an unsigned build is refused (and the app won't offer it); if it isn't, updates install unverified with a warning. Releases are signed from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.
+If that keyring is present, an unsigned build is refused (and the app won't offer it); if it isn't, updates install unverified with a warning. Releases are signed and published from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.
 
 For day-to-day care of a kiosk over SSH (logs, restarts, settings from the terminal, rolling back to an earlier build), see [`ElectronDock/resources/KIOSK_SSH.md`](ElectronDock/resources/KIOSK_SSH.md).
 

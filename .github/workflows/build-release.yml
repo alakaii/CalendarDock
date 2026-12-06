@@ -10,10 +10,19 @@ on:
 
 permissions: {}
 
+# One release run at a time, so the draft clean-up steps below never race
+# another run's draft. A queued run waits for the running one; if several
+# queue up, GitHub keeps only the newest pending run, which is the build we
+# would keep anyway.
+concurrency:
+  group: build-release
+  cancel-in-progress: false
+
 jobs:
   build:
     runs-on: ubuntu-22.04
-    # Checkout reads and the release step writes, both inside this job.
+    # Checkout reads; the release steps create the draft and delete stale
+    # drafts, all inside this job.
     permissions:
       contents: write
     defaults:
@@ -79,16 +88,98 @@ jobs:
           echo "path=${DEB}" >> "$GITHUB_OUTPUT"
           echo "name=$(basename "$DEB")" >> "$GITHUB_OUTPUT"
 
-      - name: Publish GitHub Release
+      # Releases are immutable once published, so a signature can only be
+      # added while the release is still a draft. CI therefore stops at a
+      # draft; scripts/sign-release.sh on the owner's machine signs it,
+      # uploads <deb>.sig and publishes it. Nothing reaches a kiosk before that.
+      #
+      # The tag comes from github.run_number, which is unique per run, so two
+      # pushes always get two different tags. Only a re-run of the same run
+      # (run_attempt > 1) reuses a tag, and that is handled here:
+      #   - published release with this tag: it is immutable, fail.
+      #   - draft with this tag that already has a .sig: the owner has signed
+      #     it, so do not swap the .deb under the signature; fail.
+      #   - unsigned draft with this tag: leftover of an earlier attempt,
+      #     delete it so the release step creates a clean one. (The action
+      #     looks releases up with GET /releases/tags/{tag}, which does not
+      #     return drafts, so it would otherwise create a second draft with
+      #     the same name and then fold it back into the older one, replacing
+      #     the .deb there. Deleting first keeps that path out of play.)
+      - name: Check the tag is free
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          RELEASES=$(gh api "repos/$GH_REPO/releases?per_page=100")
+          if echo "$RELEASES" | jq -e --arg t "$TAG" \
+              'any(.[]; .tag_name == $t and .draft == false)' >/dev/null; then
+            echo "::error::$TAG is already published. Published releases are immutable; push a new commit or start a new run instead of re-running this one."
+            exit 1
+          fi
+          if echo "$RELEASES" | jq -e --arg t "$TAG" \
+              'any(.[]; .tag_name == $t and .draft == true and any(.assets[]; .name | endswith(".sig")))' >/dev/null; then
+            echo "::error::The draft for $TAG is already signed. Finish it with scripts/sign-release.sh $TAG, or delete the draft and start a new run."
+            exit 1
+          fi
+          for ID in $(echo "$RELEASES" | jq -r --arg t "$TAG" \
+              '.[] | select(.tag_name == $t and .draft == true) | .id'); do
+            echo "Deleting leftover unsigned draft $ID for $TAG from an earlier attempt."
+            gh api -X DELETE "repos/$GH_REPO/releases/$ID"
+          done
+
+      - name: Create draft GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
+          # A draft has no git tag yet; publishing creates it on this commit.
+          target_commitish: ${{ github.sha }}
           name: ${{ steps.meta.outputs.tag }}
           body: |
             Automated build from commit ${{ github.sha }}.
 
-            Installed by the kiosk's in-app updater.
+            Signed and published from the owner's machine with
+            scripts/sign-release.sh, then installed by the kiosk's in-app updater.
           files: ElectronDock/${{ steps.deb.outputs.path }}
-          make_latest: 'true'
+          # "Latest" is set by sign-release.sh when it publishes; a draft
+          # cannot be the latest release.
+          draft: true
           prerelease: false
           fail_on_unmatched_files: true
+
+      # The newest build replaces older drafts nobody signed: they would never
+      # be published anyway (kiosks only move forward), and leaving them
+      # around only invites signing a stale build. Drafts have no git tag, so
+      # deleting one leaves nothing behind. Signed drafts (an interrupted
+      # sign-release.sh run) and every published release are left alone.
+      - name: Remove superseded unsigned drafts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BUILD: ${{ github.run_number }}
+        run: |
+          for ID in $(gh api "repos/$GH_REPO/releases?per_page=100" | jq -r --argjson b "$BUILD" '
+              .[]
+              | select(.draft == true)
+              | select(any(.assets[]; .name | endswith(".sig")) | not)
+              | select(.tag_name | test("-build\\.[0-9]+$"))
+              | select((.tag_name | capture("-build\\.(?<n>[0-9]+)$").n | tonumber) < $b)
+              | .id'); do
+            echo "Deleting superseded unsigned draft $ID."
+            gh api -X DELETE "repos/$GH_REPO/releases/$ID"
+          done
+
+      - name: Summary
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          {
+            echo "### Draft release $TAG created"
+            echo ""
+            echo "Nothing has been published. No kiosk will see this build until it is"
+            echo "signed and published from the owner's machine:"
+            echo ""
+            echo '```'
+            echo "cd ElectronDock && bash scripts/sign-release.sh $TAG"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

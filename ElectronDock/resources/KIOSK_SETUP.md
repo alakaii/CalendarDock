@@ -291,34 +291,51 @@ is normally piped from `curl` into `sudo bash`, the environment variable (or the
 
 From the moment the file exists, that kiosk installs signed builds only.
 
-> **Remember to sign every release.** Once a keyring is installed, CI's
-> unsigned builds are never offered or installed on that kiosk. Each release
-> has to be signed with `scripts/sign-release.sh` (below) before kiosks will
-> take it.
+> **Signing is the publish step.** A push to `main` only builds a **draft**
+> release; no kiosk can see a draft. Nothing reaches any kiosk until you run
+> `scripts/sign-release.sh` (below), which signs the draft and publishes it.
+> This is because the repo has GitHub's immutable releases turned on: once a
+> release is published, no asset (such as the signature) can be added to it,
+> so the signature has to go on while it is still a draft. Kiosks **without**
+> a keyring install whatever is published, so for them too this script is
+> what releases a build.
 
-### Sign each release
+### Sign and publish each build
 
-After CI publishes a release, on your own machine:
+After CI has built a draft, on your own machine:
 
 ```bash
 cd ElectronDock
-bash scripts/sign-release.sh            # newest unsigned release
+bash scripts/sign-release.sh            # newest draft
 bash scripts/sign-release.sh v1.0.0-build.42
 ```
 
-It downloads the `.deb`, prints its SHA-256, size and the tag's commit so you can
-compare them against the CI run, asks for confirmation, signs with your key and
-uploads `<deb-name>.deb.sig` to the same release. Set `CALENDARDOCK_SIGNING_KEY`
-if you have more than one key.
+It downloads the `.deb` from the draft, prints its SHA-256, size and the commit
+the tag will be created on, so you can compare them against the CI run, asks for
+confirmation, signs with your key, uploads `<deb-name>.deb.sig` to the draft,
+checks that both files are there and then publishes the release (which creates
+the tag). Set `CALENDARDOCK_SIGNING_KEY` if you have more than one key.
+
+If the upload or the publish fails, the release stays a draft and the script
+says so; just run it again. A draft that already carries a signature from an
+interrupted run is checked against the `.deb` and published without signing
+again.
+
+Each new CI build deletes older drafts nobody signed, so there is normally only
+one draft waiting: the newest build. A release that was published without a
+signature (builds from before this flow) can no longer be signed; push a new
+build instead.
 
 ### What happens to unsigned releases
 
 Once a keyring is installed, the app will not offer a release that has no
-signature asset. **Settings → Updates** shows something like "Build 43 is
-published but not signed yet." and the daily auto-check does nothing, so the
-kiosk never loops on an install that would be refused. If an older build is
-signed and still newer than what's running, that one is offered instead. Sign the
-release and the kiosk picks it up on the next check.
+signature asset. With the draft flow above that only applies to old builds that
+were published unsigned: **Settings → Updates** then shows something like
+"Build 43 is published but not signed yet." and the daily auto-check does
+nothing, so the kiosk never loops on an install that would be refused. If an
+older build is signed and still newer than what's running, that one is offered
+instead. Such a release cannot be signed after the fact; sign and publish a new
+build and the kiosk picks it up on the next check.
 
 ### Key rotation
 
@@ -338,7 +355,8 @@ keyring containing only the new key.
 
 The keyring is just a file. Generate a new key, export it, and replace
 `/etc/calendardock/update-keyring.gpg` over SSH with the `sudo install` line
-above, then re-sign the current release. If SSH is unavailable, remove the
+above, then push a new build and sign and publish it with the new key (a
+release that is already published cannot be re-signed). If SSH is unavailable, remove the
 keyring file on the kiosk to fall back to unverified updates temporarily, or
 install the `.deb` directly with `sudo dpkg -i`.
 
