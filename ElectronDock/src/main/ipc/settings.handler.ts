@@ -329,6 +329,28 @@ ipcMain.handle(
     }
   )
 
+  // Both empty = clear the meals calendar. These values gate the
+  // calendar:update-event / calendar:delete-event handlers.
+  ipcMain.handle(
+    'settings:set-meals-calendar',
+    async (_event, { accountId, calendarId }: { accountId: unknown; calendarId: unknown }) => {
+      if (typeof accountId !== 'string' || typeof calendarId !== 'string') {
+        throw new Error('Meals calendar account and calendar ids must be strings')
+      }
+      settingsService.setMealsCalendar(accountId, calendarId)
+    }
+  )
+
+  ipcMain.handle(
+    'settings:set-meals-source',
+    async (_event, { source }: { source: unknown }) => {
+      if (source !== 'local' && source !== 'calendar') {
+        throw new Error("Meals source must be 'local' or 'calendar'")
+      }
+      settingsService.setMealsSource(source)
+    }
+  )
+
   ipcMain.handle(
     'settings:set-camera-wake-enabled',
     async (_event, { enabled }: { enabled: boolean }) => {

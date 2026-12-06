@@ -14,7 +14,9 @@ const api: CalendarDockAPI = {
   calendar: {
     listCalendars: (accountId) => ipcRenderer.invoke('calendar:list-calendars', { accountId }),
     fetchEvents: (payload) => ipcRenderer.invoke('calendar:fetch-events', payload),
-    createEvent: (payload) => ipcRenderer.invoke('calendar:create-event', payload)
+    createEvent: (payload) => ipcRenderer.invoke('calendar:create-event', payload),
+    updateEvent: (payload) => ipcRenderer.invoke('calendar:update-event', payload),
+    deleteEvent: (payload) => ipcRenderer.invoke('calendar:delete-event', payload)
   },
 
   settings: {
@@ -90,6 +92,10 @@ const api: CalendarDockAPI = {
       ipcRenderer.invoke('settings:set-rinnai-credentials', { email, password, clear }),
 setMealsGoogleTaskList: (accountId, taskListId) =>
       ipcRenderer.invoke('settings:set-meals-google-task-list', { accountId, taskListId }),
+    setMealsCalendar: (accountId, calendarId) =>
+      ipcRenderer.invoke('settings:set-meals-calendar', { accountId, calendarId }),
+    setMealsSource: (source) =>
+      ipcRenderer.invoke('settings:set-meals-source', { source }),
     setCameraWakeEnabled: (enabled) =>
       ipcRenderer.invoke('settings:set-camera-wake-enabled', { enabled }),
     setDeepSleepSchedule: (start, end) =>

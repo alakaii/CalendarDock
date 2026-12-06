@@ -7,7 +7,9 @@ import type { EventClickArg, DateClickArg, EventInput } from '@fullcalendar/core
 import { useCalendars } from '../../hooks/useCalendars'
 import { useEffectiveTheme } from '../../hooks/useTheme'
 import { eventColor } from '../../utils/eventColors'
+import { startOfWeek } from 'date-fns'
 import { useCalendarEvents } from '../../hooks/useCalendarEvents'
+import { useMealsCalendarLink } from '../../hooks/useMealEvents'
 import { useSettingsStore } from '../../store/settings.slice'
 import { useUIStore } from '../../store/ui.slice'
 import { useDragSwipe, type DragAxis } from '../../hooks/useDragSwipe'
@@ -30,6 +32,10 @@ export default function CalendarView() {
   const [addEventDate, setAddEventDate]   = useState<string | null>(null)
   // Exact slot height in px, computed from the actual rendered scroller height
   const [slotPx, setSlotPx]               = useState<number | null>(null)
+  // Width of FullCalendar's time axis column, so the DinnerStrip's label can
+  // match it and its day cells line up under the day columns. null = unmeasured.
+  const [axisWidth, setAxisWidth]         = useState<number | null>(null)
+  const [gutterWidth, setGutterWidth]     = useState(0)
 
   const calendarPreferences  = useSettingsStore((s) => s.calendarPreferences)
   const calendarSwipeWeek    = useSettingsStore((s) => s.calendarSwipeWeek)
@@ -41,10 +47,19 @@ export default function CalendarView() {
   const { data: calendars = [] } = useCalendars()
   const { data: events = [] }    = useCalendarEvents(currentDate, calendars)
 
-  // Filter: settings-level exclusions AND session chip-level hides
+  const mealsLink = useMealsCalendarLink()
+
+  // Sunday of the displayed week (FullCalendar's default firstDay is 0)
+  const weekStart = useMemo(() => startOfWeek(currentDate), [currentDate])
+
+  // Filter: settings-level exclusions AND session chip-level hides. All-day
+  // events on the linked meals calendar are shown in the DinnerStrip instead,
+  // so they are left out of the grid; timed events on that calendar still show.
   const visibleEvents = events.filter((ev) =>
     calendarPreferences[ev.calendarId]?.visible !== false &&
-    !chipHiddenIds.has(ev.calendarId)
+    !chipHiddenIds.has(ev.calendarId) &&
+    !(mealsLink.linked && ev.allDay &&
+      ev.accountId === mealsLink.accountId && ev.calendarId === mealsLink.calendarId)
   )
 
   // Dynamically compute the visible hour range.
@@ -74,10 +89,45 @@ export default function CalendarView() {
   // After each render (and whenever the range or view changes), measure the
   // actual height of FullCalendar's scroll body and compute the exact slot px
   // so all slots fit perfectly with zero scroll.
+  // Measure the time axis width (the header's .fc-timegrid-axis cell spans the
+  // whole axis column). Only meaningful in week view; month view has no axis.
+  const measureAxis = useCallback(() => {
+    const wrap = fcWrapRef.current
+    if (!wrap) return
+    const axis = wrap.querySelector<HTMLElement>('.fc-timegrid-axis')
+    if (!axis) return
+    const w = axis.getBoundingClientRect().width
+    if (w > 0) setAxisWidth((prev) => (prev === w ? prev : w))
+    // FullCalendar can reserve a scrollbar gutter right of the last day column
+    const cols = wrap.querySelectorAll<HTMLElement>('.fc-col-header-cell')
+    const last = cols[cols.length - 1]
+    if (last) {
+      const g = Math.max(0, wrap.getBoundingClientRect().right - last.getBoundingClientRect().right)
+      setGutterWidth((prev) => (prev === g ? prev : g))
+    }
+  }, [])
+
+  // Re-measure the axis on window resize, after FullCalendar's own debounced
+  // resize relayout (windowResizeDelay defaults to 100ms) has run.
+  useEffect(() => {
+    if (view !== 'timeGridWeek') return
+    let id: ReturnType<typeof setTimeout> | undefined
+    const onResize = () => {
+      clearTimeout(id)
+      id = setTimeout(measureAxis, 150)
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      clearTimeout(id)
+    }
+  }, [view, measureAxis])
+
   useEffect(() => {
     if (view !== 'timeGridWeek') { setSlotPx(null); return }
 
     const measure = () => {
+      measureAxis()
       const wrap = fcWrapRef.current
       if (!wrap) return
       // .fc-scroller-harness is the element whose clientHeight = available space for time slots
@@ -92,7 +142,7 @@ export default function CalendarView() {
     // Let FullCalendar finish its own render/layout pass before measuring
     const id = setTimeout(measure, 0)
     return () => clearTimeout(id)
-  }, [slotMinTime, slotMaxTime, numSlots, view, visibleEvents.length])
+  }, [slotMinTime, slotMaxTime, numSlots, view, visibleEvents.length, measureAxis])
 
   // Pick black or white text based on the event background luminance
   function contrastColor(hex: string): string {
@@ -275,8 +325,10 @@ export default function CalendarView() {
         </div>
       </div>
 
-      {/* Dinner plans — reuses the vertical space the calendar filter pills used to take */}
-      <DinnerStrip />
+      {/* Dinner plans for the displayed week, aligned under the day columns (week view only) */}
+      {view === 'timeGridWeek' && (
+        <DinnerStrip weekStart={weekStart} axisWidth={axisWidth} gutterWidth={gutterWidth} />
+      )}
 
       {selectedEvent && (
         <EventPopover

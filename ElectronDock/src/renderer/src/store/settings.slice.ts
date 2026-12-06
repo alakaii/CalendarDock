@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AppSettings, ThemeMode, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, ArtMode, ArtScaleMode, SlideshowArea } from '../../../preload/types'
+import type { AppSettings, ThemeMode, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, ArtMode, ArtScaleMode, SlideshowArea, MealsSource } from '../../../preload/types'
 
 interface SettingsState extends AppSettings {
   loadFromMain: () => Promise<void>
@@ -47,6 +47,9 @@ interface SettingsState extends AppSettings {
   setRinnaiCredentials: (email: string, password: string) => void
   clearRinnaiCredentials: () => void
   setMealsGoogleTaskList:  (accountId: string, taskListId: string) => void
+  /** Does not change mealsSource. */
+  setMealsCalendar:        (accountId: string, calendarId: string) => void
+  setMealsSource:          (source: MealsSource) => void
   setFridgeGoogleTaskList: (accountId: string, taskListId: string) => void
   setCameraWakeEnabled:    (enabled: boolean) => void
   setDeepSleepSchedule:   (start: string, end: string) => void
@@ -64,7 +67,8 @@ interface SettingsState extends AppSettings {
   setDropboxFolderPaths: (paths: string[]) => void
 }
 
-const defaults: AppSettings = {
+/** Exported so the browser-preview mock (api-mock.ts) can return a complete AppSettings. */
+export const defaults: AppSettings = {
   accounts: [],
   configured: {
     rachioApiKey:           false,
@@ -161,6 +165,9 @@ const defaults: AppSettings = {
   teslaGatewayCertFingerprint: '',
   mealsGoogleAccountId:  '',
   mealsGoogleTaskListId: '',
+  mealsCalendarAccountId: '',
+  mealsCalendarId:        '',
+  mealsSource:            'local' as MealsSource,
   mealsFontSize: 1,
   fridgeGoogleAccountId:  '',
   fridgeGoogleTaskListId: '',
@@ -446,6 +453,16 @@ export const useSettingsStore = create<SettingsState>((set) => ({
 setMealsGoogleTaskList: (accountId, taskListId) => {
     window.api.settings.setMealsGoogleTaskList(accountId, taskListId)
     set({ mealsGoogleAccountId: accountId, mealsGoogleTaskListId: taskListId })
+  },
+
+  setMealsCalendar: (accountId, calendarId) => {
+    window.api.settings.setMealsCalendar(accountId, calendarId)
+    set({ mealsCalendarAccountId: accountId, mealsCalendarId: calendarId })
+  },
+
+  setMealsSource: (source) => {
+    window.api.settings.setMealsSource(source)
+    set({ mealsSource: source })
   },
 
   setFridgeGoogleTaskList: (accountId, taskListId) => {

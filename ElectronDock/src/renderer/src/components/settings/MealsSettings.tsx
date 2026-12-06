@@ -1,5 +1,154 @@
 import { useSettingsStore } from '../../store/settings.slice'
 import { useGoogleTaskLists } from '../../hooks/useGoogleTasks'
+import { useCalendars } from '../../hooks/useCalendars'
+import type { MealsSource } from '../../../../preload/types'
+
+const sectionLabelStyle = {
+  color: 'var(--text-secondary)',
+  fontSize: '0.8rem',
+  fontWeight: 600,
+  textTransform: 'uppercase' as const,
+  letterSpacing: '0.05em',
+}
+
+/**
+ * Meal source toggle plus, when "Google Calendar" is chosen, a picker of
+ * writable calendars. The strip under the week view reads each day's
+ * all-day event title from that calendar as the day's dinner.
+ */
+function MealsSourceSection({ accounts }: { accounts: { id: string; email: string }[] }) {
+  const mealsSource            = useSettingsStore((s) => s.mealsSource)
+  const setMealsSource         = useSettingsStore((s) => s.setMealsSource)
+  const mealsCalendarAccountId = useSettingsStore((s) => s.mealsCalendarAccountId)
+  const mealsCalendarId        = useSettingsStore((s) => s.mealsCalendarId)
+  const setMealsCalendar       = useSettingsStore((s) => s.setMealsCalendar)
+  const { data: calendars = [], isLoading } = useCalendars()
+
+  const writable = calendars.filter((c) => c.accessRole === 'owner' || c.accessRole === 'writer')
+  const hasChoice = !!mealsCalendarAccountId && !!mealsCalendarId
+  const currentValue = hasChoice ? `${mealsCalendarAccountId}::${mealsCalendarId}` : ''
+  const linked = writable.find((c) => c.accountId === mealsCalendarAccountId && c.id === mealsCalendarId)
+  const linkedAccount = accounts.find((a) => a.id === mealsCalendarAccountId)
+
+  const handleChange = (value: string) => {
+    if (!value) { setMealsCalendar('', ''); return }
+    // Calendar ids can contain '@' but not '::'; split on the first separator only
+    const sep = value.indexOf('::')
+    setMealsCalendar(value.slice(0, sep), value.slice(sep + 2))
+  }
+
+  const options: { value: MealsSource; label: string }[] = [
+    { value: 'local',    label: 'On this device only' },
+    { value: 'calendar', label: 'Google Calendar' },
+  ]
+
+  return (
+    <div className="space-y-2">
+      <p style={sectionLabelStyle}>Meal source</p>
+      <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>
+        Keep dinners on this dock, or use a Google Calendar: each day's all-day event title on that calendar is shown as that day's meal, and editing a day on the dock updates the calendar.
+      </p>
+
+      {/* Two-option segmented toggle */}
+      <div
+        className="flex rounded-xl p-1 gap-1"
+        style={{ background: 'var(--input-bg)', border: '1px solid var(--input-border)' }}
+        role="radiogroup"
+        aria-label="Meal source"
+      >
+        {options.map((o) => {
+          const active = mealsSource === o.value
+          return (
+            <button
+              key={o.value}
+              role="radio"
+              aria-checked={active}
+              onClick={() => setMealsSource(o.value)}
+              className="flex-1 text-sm font-semibold rounded-lg min-h-[44px] px-3 transition-colors"
+              style={{
+                background: active ? '#f59e0b' : 'transparent',
+                color: active ? '#fff' : 'var(--text-primary)',
+              }}
+            >
+              {o.label}
+            </button>
+          )
+        })}
+      </div>
+
+      {mealsSource === 'calendar' && (
+        <div className="space-y-2 pt-2">
+          <p style={sectionLabelStyle}>Meals calendar</p>
+          {accounts.length === 0 ? (
+            <p className="text-sm" style={{ color: '#f59e0b' }}>
+              No Google accounts connected. Add one in Accounts settings.
+            </p>
+          ) : isLoading ? (
+            <p className="text-sm" style={{ color: 'var(--text-secondary)' }}>Loading…</p>
+          ) : (
+            <select
+              value={linked ? currentValue : ''}
+              onChange={(e) => handleChange(e.target.value)}
+              className="w-full text-sm px-3 py-2 rounded-xl outline-none min-h-[44px]"
+              style={{
+                background: 'var(--input-bg)',
+                border: '1px solid var(--input-border)',
+                color: 'var(--text-primary)',
+              }}
+            >
+              <option value="" disabled>Choose a calendar</option>
+              {writable.map((c) => {
+                const key     = `${c.accountId}::${c.id}`
+                const account = accounts.find((a) => a.id === c.accountId)
+                return (
+                  <option key={key} value={key}>
+                    {c.summary}{account ? ` (${account.email})` : ''}
+                  </option>
+                )
+              })}
+            </select>
+          )}
+
+          {!hasChoice && (
+            <p className="text-sm" style={{ color: '#f59e0b' }}>
+              Meals stay on this device until you choose a calendar.
+            </p>
+          )}
+
+          {/* Status card (also shown for a remembered calendar that is no longer listed, so it can be unlinked) */}
+          {hasChoice && (linked || !isLoading) && (
+            <div
+              className="flex items-center gap-3 px-4 py-3 rounded-xl"
+              style={{ background: 'var(--card-bg)', border: '1px solid #3b82f6' }}
+            >
+              <div
+                className="w-2.5 h-2.5 rounded-full flex-shrink-0"
+                style={{ background: linked ? '#22c55e' : '#f59e0b' }}
+              />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>
+                  {linked ? linked.summary : 'Calendar not available'}
+                </p>
+                {linkedAccount && (
+                  <p className="text-xs truncate" style={{ color: 'var(--text-secondary)' }}>
+                    {linkedAccount.email}
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => setMealsCalendar('', '')}
+                className="text-xs px-3 py-1.5 rounded-lg font-semibold transition-colors min-h-[44px]"
+                style={{ background: 'var(--card-bg)', border: '1px solid var(--card-border)', color: '#ef4444' }}
+              >
+                Unlink
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
 
 /** Reusable task-list selector row used for both Meals Tasks and Fridge Panels. */
 function TaskListSelector({
@@ -136,6 +285,9 @@ export default function MealsSettings() {
   return (
     <div className="space-y-10 max-w-xl">
       <h2 className="text-xl font-bold" style={{ color: 'var(--text-primary)' }}>Meals</h2>
+
+      {/* ── Meal source: this device or a Google Calendar ── */}
+      <MealsSourceSection accounts={accounts} />
 
       {/* ── Meals Tasks tab ── */}
       <TaskListSelector

@@ -1,6 +1,6 @@
 import { google } from 'googleapis'
 import { authService } from './auth.service'
-import type { CalendarEvent, CalendarListItem, CreateEventPayload } from '../../preload/types'
+import type { CalendarEvent, CalendarListItem, CreateEventPayload, UpdateEventPayload, DeleteEventPayload } from '../../preload/types'
 
 // A calendar with a pathological recurrence rule can page forever. The dock
 // shows a few weeks at a time, so stop well before that becomes a problem.
@@ -77,6 +77,33 @@ export const calendarService = {
     })
 
     return googleEventToCalendarEvent(response.data, payload.calendarId, payload.accountId)
+  },
+
+  /** Rename an event. Callers must validate the payload (see calendar.handler). */
+  async updateEventTitle(payload: UpdateEventPayload): Promise<CalendarEvent> {
+    const client = await authService.getClient(payload.accountId)
+    if (!client) throw new Error(`No OAuth client for account ${payload.accountId}`)
+
+    const calendar = google.calendar({ version: 'v3', auth: client })
+    const response = await calendar.events.patch({
+      calendarId: payload.calendarId,
+      eventId:    payload.eventId,
+      requestBody: { summary: payload.title }
+    })
+
+    return googleEventToCalendarEvent(response.data, payload.calendarId, payload.accountId)
+  },
+
+  /** Delete an event. Callers must validate the payload (see calendar.handler). */
+  async deleteEvent(payload: DeleteEventPayload): Promise<void> {
+    const client = await authService.getClient(payload.accountId)
+    if (!client) throw new Error(`No OAuth client for account ${payload.accountId}`)
+
+    const calendar = google.calendar({ version: 'v3', auth: client })
+    await calendar.events.delete({
+      calendarId: payload.calendarId,
+      eventId:    payload.eventId
+    })
   }
 }
 

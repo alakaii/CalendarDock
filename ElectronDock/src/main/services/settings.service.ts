@@ -2,7 +2,7 @@ import Store from 'electron-store'
 import { randomUUID } from 'crypto'
 import { chmodSync } from 'fs'
 import { safeStorage } from 'electron'
-import type { AppSettings, AppList, ListItem, MealPlan, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, TeslaVehicleConfig, ArtMode, ArtScaleMode, SlideshowArea, GoogleAccount, ConfiguredSecrets } from '../../preload/types'
+import type { AppSettings, AppList, ListItem, MealPlan, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, TeslaVehicleConfig, ArtMode, ArtScaleMode, SlideshowArea, GoogleAccount, ConfiguredSecrets, MealsSource } from '../../preload/types'
 
 /** A Google account plus its refresh token. The ciphertext stays in main. */
 interface StoredAccount extends GoogleAccount {
@@ -186,6 +186,9 @@ const defaults: StoredSettings = {
   teslaGatewayEncryptedPassword:   '',
   mealsGoogleAccountId:  '',
   mealsGoogleTaskListId: '',
+  mealsCalendarAccountId: '',
+  mealsCalendarId:        '',
+  mealsSource:            'local',
   mealsFontSize: 1,
   fridgeGoogleAccountId:  '',
   fridgeGoogleTaskListId: '',
@@ -724,6 +727,16 @@ export const settingsService = {
   setMealsGoogleTaskList(accountId: string, taskListId: string): void {
     store.set('mealsGoogleAccountId',  accountId)
     store.set('mealsGoogleTaskListId', taskListId)
+  },
+
+  /** Does not touch mealsSource: the chosen calendar is remembered while the source is 'local'. */
+  setMealsCalendar(accountId: string, calendarId: string): void {
+    store.set('mealsCalendarAccountId', accountId)
+    store.set('mealsCalendarId',        calendarId)
+  },
+
+  setMealsSource(source: MealsSource): void {
+    store.set('mealsSource', source)
   },
 
   setFridgeGoogleTaskList(accountId: string, taskListId: string): void {

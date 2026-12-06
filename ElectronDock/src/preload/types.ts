@@ -47,6 +47,12 @@ export interface CreateEventPayload {
   description?: string
 }
 
+/** Rename an event. Only accepted for the configured meals calendar. */
+export interface UpdateEventPayload { accountId: string; calendarId: string; eventId: string; title: string }
+
+/** Delete an event. Only accepted for the configured meals calendar. */
+export interface DeleteEventPayload { accountId: string; calendarId: string; eventId: string }
+
 export interface CalendarPreference {
   visible: boolean
   /** Per-calendar color override for light theme. Empty/missing = use calendar's default color. */
@@ -445,6 +451,9 @@ export interface GTask {
 // slot: 'breakfast' | 'lunch' | 'dinner'
 export type MealPlan = Record<string, string>
 
+/** 'local' = the built-in meal plan grid; 'calendar' = the configured meals calendar. */
+export type MealsSource = 'local' | 'calendar'
+
 // ---- Settings ----
 
 /**
@@ -550,6 +559,12 @@ export interface AppSettings {
   // Meals Google Tasks link (optional)
   mealsGoogleAccountId:  string
   mealsGoogleTaskListId: string
+  // Meals calendar: each day's all-day event title on this calendar is that
+  // day's meal. Empty strings = not configured.
+  mealsCalendarAccountId: string
+  mealsCalendarId:        string
+  /** Where the meals page reads from. The chosen calendar is remembered while this is 'local'. */
+  mealsSource:            MealsSource
   mealsFontSize: number
   // Fridge panels — both share one optional Google Tasks list
   fridgeGoogleAccountId:  string
@@ -642,6 +657,10 @@ export interface CalendarDockAPI {
       timeMax: string
     }) => Promise<CalendarEvent[]>
     createEvent: (payload: CreateEventPayload) => Promise<CalendarEvent>
+    /** Rename an event on the configured meals calendar. */
+    updateEvent: (payload: UpdateEventPayload) => Promise<CalendarEvent>
+    /** Delete an event on the configured meals calendar. */
+    deleteEvent: (payload: DeleteEventPayload) => Promise<void>
   }
   settings: {
     getAll: () => Promise<AppSettings>
@@ -687,6 +706,8 @@ export interface CalendarDockAPI {
     /** Empty password keeps the saved one; pass clear = true to erase both. */
     setRinnaiCredentials:(email: string, password: string, clear?: boolean) => Promise<void>
     setMealsGoogleTaskList:  (accountId: string, taskListId: string) => Promise<void>
+    setMealsCalendar:        (accountId: string, calendarId: string) => Promise<void>
+    setMealsSource:          (source: MealsSource) => Promise<void>
     setFridgeGoogleTaskList: (accountId: string, taskListId: string) => Promise<void>
     setCameraWakeEnabled:    (enabled: boolean) => Promise<void>
     setDeepSleepSchedule:   (start: string, end: string) => Promise<void>
