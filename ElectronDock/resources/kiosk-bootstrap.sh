@@ -56,18 +56,23 @@ cat > /usr/local/bin/calendardock-self-update << 'HELPER'
 # Invoked from the running app via:
 #   sudo /usr/local/bin/calendardock-self-update <path-to-deb>
 #
-# The kiosk user is granted NOPASSWD sudo for this exact path
-# (see setup-kiosk.sh).
+# The kiosk user is granted NOPASSWD sudo for this helper with exactly one
+# argument, /var/lib/calendardock/spool/update.deb (see kiosk-bootstrap.sh).
+# The rule has no wildcard because sudo-rs (the sudo on Ubuntu 25.10 and
+# later) rejects wildcards in command arguments.
 #
 # The app downloads the package (and, when the release carries one, a
-# detached signature at <path-to-deb>.sig) into a private directory under
-# /tmp. This script runs as root, so it never trusts those files in place:
+# detached signature at <path-to-deb>.sig) to that spool path, which lives
+# in a directory owned by the kiosk user. Kiosks that have not re-run the
+# bootstrap still download into a private directory under /tmp, so a
+# /tmp path is accepted too. This script runs as root, so it never trusts
+# those files in place:
 # it copies them into a root-owned working directory and does every check
 # and the install against that copy.
 #
 # Exit codes:
 #   1  missing or unusable .deb path
-#   2  .deb path outside /tmp
+#   2  .deb path is neither the spool path nor under /tmp
 #   3  signature required but missing
 #   4  signature did not verify
 #   5  wrong package name, or a downgrade
@@ -140,11 +145,13 @@ if [ -z "$DEB" ]; then
   exit 1
 fi
 
-# Refuse anything outside /tmp — the app always downloads to /tmp.
+# Accept only the fixed spool path, or (legacy, for kiosks whose sudoers rule
+# still allows it) a path under /tmp. Refuse anything else.
 case "$DEB" in
+  /var/lib/calendardock/spool/update.deb) ;;
   /tmp/*) ;;
   *)
-    echo "ERROR: refusing to install .deb outside /tmp: $DEB" >&2
+    echo "ERROR: refusing to install .deb that is not /var/lib/calendardock/spool/update.deb or under /tmp: $DEB" >&2
     exit 2
     ;;
 esac
@@ -382,12 +389,16 @@ else
 # Invoked from the running app (which is non-root) via:
 #   sudo /usr/local/bin/calendardock-wyze-bridge status
 #   sudo /usr/local/bin/calendardock-wyze-bridge bindings-ok
-#   sudo /usr/local/bin/calendardock-wyze-bridge start /tmp/<dir>/bridge.env
+#   sudo /usr/local/bin/calendardock-wyze-bridge start /var/lib/calendardock/spool/bridge.env
 #   sudo /usr/local/bin/calendardock-wyze-bridge stop
 #   sudo /usr/local/bin/calendardock-wyze-bridge remove
 #
 # The kiosk user is granted NOPASSWD sudo for exactly those five forms
-# (see /etc/sudoers.d/calendardock-kiosk-update). Talking to the Docker
+# (see /etc/sudoers.d/calendardock-kiosk-update). The rule names the env
+# file path in full, with no wildcard, because sudo-rs (the sudo on Ubuntu
+# 25.10 and later) rejects wildcards in command arguments. `start` also
+# still accepts the older /tmp/<dir>/bridge.env form, for kiosks on classic
+# sudo that have not re-run the bootstrap. Talking to the Docker
 # daemon socket is equivalent to full control of the host, so the kiosk
 # user is not in the `docker` group; it drives the container through this
 # script instead, which accepts one fixed word per operation and builds
@@ -439,7 +450,7 @@ cleanup_work() {
 trap cleanup_work EXIT
 
 usage() {
-  echo "Usage: $(basename "$0") status|bindings-ok|start <envfile>|stop|remove" >&2
+  echo "Usage: $(basename "$0") status|bindings-ok|start /var/lib/calendardock/spool/bridge.env|stop|remove" >&2
 }
 
 # ── Container state ──────────────────────────────────────────────────────────
@@ -587,9 +598,10 @@ case "$CMD" in
         ;;
     esac
     case "$ENVFILE" in
+      /var/lib/calendardock/spool/bridge.env) ;;
       /tmp/*.env) ;;
       *)
-        echo "ERROR: env file must be /tmp/*.env" >&2
+        echo "ERROR: env file must be /var/lib/calendardock/spool/bridge.env (or legacy /tmp/*.env)" >&2
         exit 2
         ;;
     esac
@@ -681,17 +693,30 @@ else
   echo "    See the 'Signed updates' section of KIOSK_SETUP.md to enable verification."
 fi
 
+# ── Helper spool directory ────────────────────────────────────────────────────
+# The app writes the files it hands to the root helpers (update.deb and its
+# .sig, bridge.env) to fixed names here, so the sudoers rule below can name
+# each argument in full. The parent is root-owned; the spool itself belongs
+# to the kiosk user and nobody else can read it.
+echo "==> Creating helper spool directory..."
+install -d -o root -g root -m 0755 /var/lib/calendardock
+install -d -o "$KIOSK_USER" -g "$KIOSK_USER" -m 0700 /var/lib/calendardock/spool
+
 # ── Sudoers rule: kiosk user can run ONLY the helpers, no password ────────────
 # Written to a temp file in the same directory and validated with `visudo -cf`
 # before it is moved into place, so a typo can never leave the operator
 # without sudo. The temp name starts with a dot, and sudo ignores files in
 # /etc/sudoers.d whose names contain a dot, so it is inert while it exists.
+#
+# No wildcards in the arguments: sudo-rs (the sudo on Ubuntu 25.10 and later,
+# including 26.04) rejects them and drops the whole line, which would leave
+# every helper failing under `sudo -n`.
 echo "==> Installing sudoers rule..."
 SUDOERS_KIOSK="/etc/sudoers.d/calendardock-kiosk-update"
 SUDOERS_TMP="$(mktemp /etc/sudoers.d/.calendardock-kiosk-update.XXXXXX)"
 cat > "$SUDOERS_TMP" << EOF
-$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /tmp/*.deb, /usr/local/bin/calendardock-display-power on, /usr/local/bin/calendardock-display-power off
-$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /tmp/*.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /var/lib/calendardock/spool/update.deb, /usr/local/bin/calendardock-display-power on, /usr/local/bin/calendardock-display-power off
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /var/lib/calendardock/spool/bridge.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
 EOF
 chmod 440 "$SUDOERS_TMP"
 if visudo -cf "$SUDOERS_TMP" >/dev/null; then

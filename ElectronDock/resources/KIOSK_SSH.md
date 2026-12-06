@@ -152,6 +152,10 @@ scp ./some-file.deb <kiosk-user>@<kiosk>:~/
 scp <kiosk-user>@<kiosk>:~/.config/calendardock/eventlog.jsonl ./
 ```
 
+## Troubleshooting
+
+**`wildcards are not allowed in command arguments`** (from `sudo`, or in the journal when an update, display power or the Wyze bridge fails): the kiosk is on Ubuntu 25.10 or later, whose `sudo` is sudo-rs, and its sudoers rules still date from an older bootstrap that used `/tmp/*` patterns. sudo-rs throws those lines out. Re-run the bootstrap command from the README; it creates `/var/lib/calendardock/spool` and writes rules that name every path in full. Check the result with `sudo -l -U <kiosk-user>`.
+
 ## See also
 
 - [`KIOSK_SETUP.md`](KIOSK_SETUP.md): first-time setup, signed updates, cameras and Docker, the optional firewall

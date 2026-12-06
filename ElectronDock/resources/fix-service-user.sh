@@ -36,8 +36,14 @@ RestartSec=5
 WantedBy=graphical.target
 EOF
 
+# Spool directory the app downloads updates into, so the sudoers rule can name
+# the package path in full. sudo-rs (Ubuntu 25.10 and later) rejects wildcards
+# in command arguments and drops the whole line.
+install -d -o root -g root -m 0755 /var/lib/calendardock
+install -d -o "$APP_USER" -g "$APP_USER" -m 0700 /var/lib/calendardock/spool
+
 cat > /etc/sudoers.d/calendardock-kiosk-update << EOF
-$APP_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /tmp/*.deb
+$APP_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /var/lib/calendardock/spool/update.deb
 EOF
 chmod 440 /etc/sudoers.d/calendardock-kiosk-update
 

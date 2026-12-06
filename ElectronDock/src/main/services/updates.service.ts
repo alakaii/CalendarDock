@@ -6,6 +6,7 @@ import { join } from 'path'
 import { pipeline } from 'stream/promises'
 import { Readable } from 'stream'
 import Store from 'electron-store'
+import { helperSpoolUsable, SPOOL_UPDATE_DEB } from './helper-spool'
 
 // Single source of truth for the repo the kiosk updates itself from: both the
 // API URL and the accepted asset download path are derived from it.
@@ -399,13 +400,31 @@ export const updatesService = {
       throw new Error(result.unavailableReason ?? 'No update available.')
     }
 
-    // Download into a fresh private directory (mkdtemp is 0700) rather than a
-    // fixed, predictable filename. The path still lives directly under /tmp,
-    // which is what the root helper and its sudoers rule accept.
-    const workDir = await fsp.mkdtemp(join(tmpdir(), 'calendardock-update-'))
-    const debPath = join(workDir, 'update.deb')
-    const cleanup = async (): Promise<void> => {
-      try { await fsp.rm(workDir, { recursive: true, force: true }) } catch { /* ignore */ }
+    // The sudoers rule names the package path in full (sudo-rs rejects
+    // wildcards), so on a kiosk bootstrapped with the spool the download goes
+    // to its fixed name there. The spool is private to the kiosk user (0700).
+    // Stale copies from an earlier failed run are removed first, because the
+    // download refuses to overwrite an existing file. Only the two files are
+    // ever removed, never the spool directory itself.
+    //
+    // A kiosk without the spool still has the older rule allowing any .deb
+    // under /tmp: download into a fresh private directory (mkdtemp is 0700)
+    // directly under /tmp, exactly as before.
+    let debPath: string
+    let cleanup: () => Promise<void>
+    if (await helperSpoolUsable()) {
+      debPath = SPOOL_UPDATE_DEB
+      cleanup = async (): Promise<void> => {
+        await fsp.rm(debPath, { force: true }).catch(() => { /* ignore */ })
+        await fsp.rm(`${debPath}.sig`, { force: true }).catch(() => { /* ignore */ })
+      }
+      await cleanup()
+    } else {
+      const workDir = await fsp.mkdtemp(join(tmpdir(), 'calendardock-update-'))
+      debPath = join(workDir, 'update.deb')
+      cleanup = async (): Promise<void> => {
+        try { await fsp.rm(workDir, { recursive: true, force: true }) } catch { /* ignore */ }
+      }
     }
 
     try {
@@ -440,7 +459,8 @@ export const updatesService = {
       throw err
     }
 
-    // The helper removes the .deb itself; clear the now-empty directory.
+    // The helper removes the .deb and .sig itself; clear whatever is left (the
+    // now-empty /tmp directory, or nothing in the spool).
     await cleanup()
 
     emitProgress({ phase: 'restarting' })

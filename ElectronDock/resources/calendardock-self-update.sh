@@ -3,18 +3,23 @@
 # Invoked from the running app via:
 #   sudo /usr/local/bin/calendardock-self-update <path-to-deb>
 #
-# The kiosk user is granted NOPASSWD sudo for this exact path
-# (see setup-kiosk.sh).
+# The kiosk user is granted NOPASSWD sudo for this helper with exactly one
+# argument, /var/lib/calendardock/spool/update.deb (see kiosk-bootstrap.sh).
+# The rule has no wildcard because sudo-rs (the sudo on Ubuntu 25.10 and
+# later) rejects wildcards in command arguments.
 #
 # The app downloads the package (and, when the release carries one, a
-# detached signature at <path-to-deb>.sig) into a private directory under
-# /tmp. This script runs as root, so it never trusts those files in place:
+# detached signature at <path-to-deb>.sig) to that spool path, which lives
+# in a directory owned by the kiosk user. Kiosks that have not re-run the
+# bootstrap still download into a private directory under /tmp, so a
+# /tmp path is accepted too. This script runs as root, so it never trusts
+# those files in place:
 # it copies them into a root-owned working directory and does every check
 # and the install against that copy.
 #
 # Exit codes:
 #   1  missing or unusable .deb path
-#   2  .deb path outside /tmp
+#   2  .deb path is neither the spool path nor under /tmp
 #   3  signature required but missing
 #   4  signature did not verify
 #   5  wrong package name, or a downgrade
@@ -87,11 +92,13 @@ if [ -z "$DEB" ]; then
   exit 1
 fi
 
-# Refuse anything outside /tmp — the app always downloads to /tmp.
+# Accept only the fixed spool path, or (legacy, for kiosks whose sudoers rule
+# still allows it) a path under /tmp. Refuse anything else.
 case "$DEB" in
+  /var/lib/calendardock/spool/update.deb) ;;
   /tmp/*) ;;
   *)
-    echo "ERROR: refusing to install .deb outside /tmp: $DEB" >&2
+    echo "ERROR: refusing to install .deb that is not /var/lib/calendardock/spool/update.deb or under /tmp: $DEB" >&2
     exit 2
     ;;
 esac

@@ -111,9 +111,16 @@ if [ -f "$(dirname "$0")/calendardock-wyze-bridge.sh" ]; then
   echo "    Wyze bridge helper installed."
 fi
 
+# Spool directory for the files the app hands to the helpers (update.deb and
+# its .sig, bridge.env). Fixed names in a fixed place let the sudoers rule
+# below name each argument in full.
+install -d -o root -g root -m 0755 /var/lib/calendardock
+install -d -o "$KIOSK_USER" -g "$KIOSK_USER" -m 0700 /var/lib/calendardock/spool
+
 # Sudoers rule: kiosk user may run ONLY these helpers as root, no password.
-# The self-update script itself enforces that the .deb path is under /tmp, and
-# the bridge helper accepts one fixed word per operation.
+# Each argument is spelled out in full: sudo-rs (the sudo on Ubuntu 25.10 and
+# later) rejects wildcards in command arguments and drops the whole line. The
+# bridge helper accepts one fixed word per operation.
 #
 # Written to a temp file in the same directory and validated with `visudo -cf`
 # before being moved into place, so a typo can never leave the operator
@@ -122,8 +129,8 @@ fi
 SUDOERS_KIOSK="/etc/sudoers.d/calendardock-kiosk-update"
 SUDOERS_TMP="$(mktemp /etc/sudoers.d/.calendardock-kiosk-update.XXXXXX)"
 cat > "$SUDOERS_TMP" << EOF
-$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /tmp/*.deb
-$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /tmp/*.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-self-update /var/lib/calendardock/spool/update.deb
+$KIOSK_USER ALL=(root) NOPASSWD: /usr/local/bin/calendardock-wyze-bridge status, /usr/local/bin/calendardock-wyze-bridge bindings-ok, /usr/local/bin/calendardock-wyze-bridge start /var/lib/calendardock/spool/bridge.env, /usr/local/bin/calendardock-wyze-bridge stop, /usr/local/bin/calendardock-wyze-bridge remove
 EOF
 chmod 440 "$SUDOERS_TMP"
 if visudo -cf "$SUDOERS_TMP" >/dev/null; then

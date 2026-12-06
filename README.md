@@ -265,7 +265,7 @@ Every push to `main` triggers `.github/workflows/build-release.yml`, which build
 On the kiosk, **Settings → Updates → Check Now → Install** does the rest:
 
 1. Downloads the latest `.deb` from GitHub Releases, plus its detached signature (`<deb>.sig`) when the release has one
-2. Calls `sudo /usr/local/bin/calendardock-self-update <deb>` (allowed via a NOPASSWD sudoers rule scoped to that exact command + `/tmp/*.deb`)
+2. Calls `sudo /usr/local/bin/calendardock-self-update <deb>` (allowed via a NOPASSWD sudoers rule scoped to that exact command + `/var/lib/calendardock/spool/update.deb`, the fixed path the app downloads to)
 3. The helper copies the package somewhere only root can write, verifies the signature with `gpgv` against `/etc/calendardock/update-keyring.gpg`, then runs `dpkg -i`, re-asserts chrome-sandbox SUID, kills any orphaned processes, and restarts the systemd service
 
 If that keyring is present, an unsigned build is refused (and the app won't offer it); if it isn't, updates install unverified with a warning. Releases are signed from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.

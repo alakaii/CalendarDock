@@ -4,6 +4,7 @@ import { promisify } from 'util'
 import { mkdtemp, rm, writeFile } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { helperSpoolUsable, SPOOL_BRIDGE_ENV } from './helper-spool'
 
 const execFileAsync = promisify(execFile)
 const CONTAINER = 'wyze-bridge'
@@ -23,9 +24,11 @@ const PORT_BINDINGS = [
 // direct docker CLI below, which behaves exactly as it always has.
 const HELPER = '/usr/local/bin/calendardock-wyze-bridge'
 
-// The helper only accepts an env file under /tmp, because that is what its
-// sudoers entry allows. The service unit doesn't set PrivateTmp, so the file
-// the app writes there is the same file root reads.
+// The helper's sudoers entry names the env file path in full (sudo-rs
+// rejects wildcards), so on a kiosk bootstrapped with the spool the file goes
+// to SPOOL_BRIDGE_ENV. Kiosks without the spool still have the older entry
+// that allows an env file under /tmp. The service unit doesn't set
+// PrivateTmp, so the file the app writes there is the same file root reads.
 const HELPER_ENV_DIR = '/tmp'
 
 export type BridgeStatus = 'running' | 'stopped' | 'not-found' | 'docker-unavailable'
@@ -102,6 +105,19 @@ async function hasNonLoopbackBindings(): Promise<boolean> {
 
 /** Writes the credentials env file and hands its path to the helper. */
 async function startViaHelper(env: Record<string, string>): Promise<void> {
+  if (await helperSpoolUsable()) {
+    // Remove any stale copy first so the 0600 mode below applies to a fresh
+    // file. Only the file is ever removed, never the spool directory.
+    await rm(SPOOL_BRIDGE_ENV, { force: true })
+    try {
+      await writeFile(SPOOL_BRIDGE_ENV, envFileBody(env), { mode: 0o600, flag: 'wx' })
+      await helper('start', SPOOL_BRIDGE_ENV)
+    } finally {
+      await rm(SPOOL_BRIDGE_ENV, { force: true }).catch(() => { /* ignore */ })
+    }
+    return
+  }
+
   const envDir  = await mkdtemp(join(HELPER_ENV_DIR, 'cd-wyze-'))
   const envPath = join(envDir, 'bridge.env')
   try {

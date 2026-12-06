@@ -4,12 +4,16 @@
 # Invoked from the running app (which is non-root) via:
 #   sudo /usr/local/bin/calendardock-wyze-bridge status
 #   sudo /usr/local/bin/calendardock-wyze-bridge bindings-ok
-#   sudo /usr/local/bin/calendardock-wyze-bridge start /tmp/<dir>/bridge.env
+#   sudo /usr/local/bin/calendardock-wyze-bridge start /var/lib/calendardock/spool/bridge.env
 #   sudo /usr/local/bin/calendardock-wyze-bridge stop
 #   sudo /usr/local/bin/calendardock-wyze-bridge remove
 #
 # The kiosk user is granted NOPASSWD sudo for exactly those five forms
-# (see /etc/sudoers.d/calendardock-kiosk-update). Talking to the Docker
+# (see /etc/sudoers.d/calendardock-kiosk-update). The rule names the env
+# file path in full, with no wildcard, because sudo-rs (the sudo on Ubuntu
+# 25.10 and later) rejects wildcards in command arguments. `start` also
+# still accepts the older /tmp/<dir>/bridge.env form, for kiosks on classic
+# sudo that have not re-run the bootstrap. Talking to the Docker
 # daemon socket is equivalent to full control of the host, so the kiosk
 # user is not in the `docker` group; it drives the container through this
 # script instead, which accepts one fixed word per operation and builds
@@ -61,7 +65,7 @@ cleanup_work() {
 trap cleanup_work EXIT
 
 usage() {
-  echo "Usage: $(basename "$0") status|bindings-ok|start <envfile>|stop|remove" >&2
+  echo "Usage: $(basename "$0") status|bindings-ok|start /var/lib/calendardock/spool/bridge.env|stop|remove" >&2
 }
 
 # ── Container state ──────────────────────────────────────────────────────────
@@ -209,9 +213,10 @@ case "$CMD" in
         ;;
     esac
     case "$ENVFILE" in
+      /var/lib/calendardock/spool/bridge.env) ;;
       /tmp/*.env) ;;
       *)
-        echo "ERROR: env file must be /tmp/*.env" >&2
+        echo "ERROR: env file must be /var/lib/calendardock/spool/bridge.env (or legacy /tmp/*.env)" >&2
         exit 2
         ;;
     esac

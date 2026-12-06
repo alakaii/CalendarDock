@@ -141,10 +141,24 @@ The Wyze bridge runs as a Docker container, but the app does not talk to the
 Docker daemon itself. Provisioning installs a root-owned helper at
 `/usr/local/bin/calendardock-wyze-bridge`, and the kiosk user is granted
 NOPASSWD sudo for exactly five fixed forms of it: `status`, `bindings-ok`,
-`start /tmp/*.env`, `stop` and `remove`. The container name, image, ports and
-flags are constants inside the helper, and the credentials file the app hands
-it is re-read by root and accepted only if every line sets one of
-`WYZE_EMAIL`, `WYZE_PASSWORD`, `API_ID` or `API_KEY`.
+`start /var/lib/calendardock/spool/bridge.env`, `stop` and `remove`. The
+container name, image, ports and flags are constants inside the helper, and
+the credentials file the app hands it is re-read by root and accepted only if
+every line sets one of `WYZE_EMAIL`, `WYZE_PASSWORD`, `API_ID` or `API_KEY`.
+
+The same sudoers file lets the kiosk user run
+`calendardock-self-update /var/lib/calendardock/spool/update.deb` and
+`calendardock-display-power on|off`. The spool directory
+`/var/lib/calendardock/spool` belongs to the kiosk user (mode 0700) and is
+created by the bootstrap. Every argument in the rules is spelled out in full,
+with no wildcards.
+
+> **Kiosks upgraded to Ubuntu 25.10 or later must re-run the bootstrap.**
+> Those releases ship sudo-rs as `sudo`, and sudo-rs rejects wildcards in
+> command arguments ("wildcards are not allowed in command arguments"). Older
+> bootstraps wrote rules with `/tmp/*.deb` and `/tmp/*.env`, so after the
+> upgrade both rule lines are dropped and updates, display power and the Wyze
+> helper all stop working until the bootstrap writes the new rules.
 
 Anyone in the `docker` group can ask the daemon to start a container with the
 host filesystem mounted, which is the same thing as being root on the kiosk.
