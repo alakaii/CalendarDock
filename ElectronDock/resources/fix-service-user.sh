@@ -28,6 +28,11 @@ Environment=WAYLAND_DISPLAY=wayland-0
 Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$APP_UID/bus
 Environment=HOME=/home/$APP_USER
 WorkingDirectory=/home/$APP_USER
+# Until the kiosk user's desktop session is up there is no Wayland socket, and
+# Electron started without one segfaults and restarts every few seconds. Wait
+# up to 120 s for the socket and fail (systemd retries) rather than start blind.
+TimeoutStartSec=150
+ExecStartPre=/bin/sh -c 'i=0; while [ ! -S "\$XDG_RUNTIME_DIR/\$WAYLAND_DISPLAY" ]; do i=\$\$((i+1)); [ "\$\$i" -ge 60 ] && exit 1; sleep 2; done'
 ExecStart=/opt/CalendarDock/calendardock --ozone-platform=wayland --enable-features=UseOzonePlatform --password-store=gnome-libsecret
 Restart=on-failure
 RestartSec=5

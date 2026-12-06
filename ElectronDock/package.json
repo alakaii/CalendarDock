@@ -78,6 +78,10 @@
       {
         "from": "resources/calendardock-wyze-bridge.sh",
         "to": "calendardock-wyze-bridge.sh"
+      },
+      {
+        "from": "resources/calendardock-ensure-autologin.sh",
+        "to": "calendardock-ensure-autologin.sh"
       }
     ],
     "win": {

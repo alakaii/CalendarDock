@@ -242,6 +242,20 @@ if [ -f "$SHIPPED_WYZEHELPER" ] && ! cmp -s "$SHIPPED_WYZEHELPER" "$WYZEHELPER_P
   chown root:root "$WYZEHELPER_PATH"
 fi
 
+# And the GDM auto-login guard, but only where kiosk-bootstrap.sh already
+# installed it. A kiosk that opted out (CALENDARDOCK_NO_AUTOLOGIN=1) or that
+# has not re-run the bootstrap since the guard was added has no installed
+# copy, and an update must not switch the guard on for it.
+SHIPPED_AUTOLOGIN="/opt/CalendarDock/resources/calendardock-ensure-autologin.sh"
+AUTOLOGIN_PATH="/usr/local/sbin/calendardock-ensure-autologin"
+if [ -f "$SHIPPED_AUTOLOGIN" ] && [ -f "$AUTOLOGIN_PATH" ] \
+   && ! cmp -s "$SHIPPED_AUTOLOGIN" "$AUTOLOGIN_PATH" 2>/dev/null; then
+  echo "Installing auto-login guard → $AUTOLOGIN_PATH"
+  cp "$SHIPPED_AUTOLOGIN" "$AUTOLOGIN_PATH"
+  chmod 755 "$AUTOLOGIN_PATH"
+  chown root:root "$AUTOLOGIN_PATH"
+fi
+
 echo "Cleaning up..."
 rm -f "$DEB" "$DEB.sig"
 

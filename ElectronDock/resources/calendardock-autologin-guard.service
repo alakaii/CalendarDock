@@ -1,0 +1,16 @@
+[Unit]
+Description=CalendarDock: keep GDM auto-login enabled for the kiosk user
+# A gdm3 package upgrade can replace /etc/gdm3/custom.conf with the stock file
+# (auto-login commented out), which leaves the kiosk at the login screen. This
+# puts the auto-login lines back before the display manager reads the file.
+# Reference copy: kiosk-bootstrap.sh writes the real one, with the kiosk user
+# name in place of <user>.
+Before=display-manager.service
+ConditionPathExists=/etc/gdm3/custom.conf
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/calendardock-ensure-autologin <user>
+
+[Install]
+WantedBy=multi-user.target

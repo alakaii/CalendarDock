@@ -251,6 +251,7 @@ sudo bash /tmp/cd-setup.sh
 ```
 
 `kiosk-bootstrap.sh` is idempotent. It auto-detects the autologin user, installs ffmpeg + the systemd service, downloads the latest `.deb` from GitHub Releases, fixes the chrome-sandbox SUID bit, and starts the app.
+It also installs a boot-time guard that re-enables GDM auto-login for the kiosk user if a gdm3 upgrade resets `/etc/gdm3/custom.conf` (opt out with `CALENDARDOCK_NO_AUTOLOGIN=1`).
 
 After bootstrap, copy your `.env` to the kiosk so OAuth flows work:
 
@@ -279,6 +280,7 @@ Settings → Updates also has an optional daily "auto-check" toggle.
 A few things in `kiosk-bootstrap.sh` and `calendardock.service` look strange at first; they're load-bearing on Ubuntu 24 + Wayland + autologin:
 
 - The systemd service runs as the **autologin user** (the one who owns the active Wayland session), not a dedicated `kiosk` user. Without an active session you have no display.
+- The service's `ExecStartPre` waits up to 120 s for that session's Wayland socket and fails if it never appears, so Electron is never started without a display (it would segfault and restart every few seconds).
 - `--ozone-platform=wayland --enable-features=UseOzonePlatform` is required, otherwise Electron picks X11 and dies (no `DISPLAY` for systemd-launched processes).
 - `--password-store=gnome-libsecret` is what the provisioning scripts set, and it's required for `safeStorage` to decrypt stored OAuth tokens under systemd; with `basic`, Electron reports encryption as unavailable unless the app opts into plaintext. It does mean the login keyring has to auto-unlock (blank keyring password), since GDM autologin can't unlock it.
 - Snap-confined Firefox can't be reliably launched via `xdg-open` from a systemd service, so OAuth flows spawn `/snap/bin/firefox` (or other browser paths) directly.

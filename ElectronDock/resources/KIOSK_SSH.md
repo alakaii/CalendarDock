@@ -156,6 +156,10 @@ scp <kiosk-user>@<kiosk>:~/.config/calendardock/eventlog.jsonl ./
 
 **`wildcards are not allowed in command arguments`** (from `sudo`, or in the journal when an update, display power or the Wyze bridge fails): the kiosk is on Ubuntu 25.10 or later, whose `sudo` is sudo-rs, and its sudoers rules still date from an older bootstrap that used `/tmp/*` patterns. sudo-rs throws those lines out. Re-run the bootstrap command from the README; it creates `/var/lib/calendardock/spool` and writes rules that name every path in full. Check the result with `sudo -l -U <kiosk-user>`.
 
+**The dock sits at the login screen after a reboot**: GDM auto-login is off, usually because a gdm3 upgrade replaced `/etc/gdm3/custom.conf` with the stock file. Check that `[daemon]` has active `AutomaticLoginEnable=true` and `AutomaticLogin=<kiosk-user>` lines (`grep -n Automatic /etc/gdm3/custom.conf`), that the guard is enabled and ran (`systemctl status calendardock-autologin-guard`), and what it changed (`journalctl -t calendardock-autologin`). Kiosks bootstrapped before the guard existed do not have it; re-run the bootstrap to add it. Until someone is logged in, `calendardock.service` waits for the Wayland socket and then fails its `ExecStartPre`, which is expected.
+
+**Update refused: "no detached signature" or "signature does not verify"**: the kiosk has an update keyring (`/etc/calendardock/update-keyring.gpg`) and the release has not been signed yet, or was signed with a key that is not in that keyring. On your own machine run `bash scripts/sign-release.sh <tag>` from `ElectronDock`, then check again on the kiosk. See **Signed updates** in [`KIOSK_SETUP.md`](KIOSK_SETUP.md).
+
 ## See also
 
 - [`KIOSK_SETUP.md`](KIOSK_SETUP.md): first-time setup, signed updates, cameras and Docker, the optional firewall

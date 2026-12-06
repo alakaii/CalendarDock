@@ -190,6 +190,32 @@ sudo calendardock-wyze-bridge stop
 
 ---
 
+## Auto-login guard
+
+A gdm3 package upgrade can replace `/etc/gdm3/custom.conf` with the stock file,
+which has the auto-login lines commented out, and the kiosk then sits at the
+login screen after the next reboot. The bootstrap installs
+`/usr/local/sbin/calendardock-ensure-autologin` and a oneshot unit,
+`calendardock-autologin-guard.service`, that runs it before the display
+manager on every boot. It puts `AutomaticLoginEnable=true` and
+`AutomaticLogin=<kiosk-user>` back under `[daemon]` when they are missing or
+wrong, and leaves the file alone (mtime included) when they are already right.
+Before its first change it keeps a copy of the original at
+`/etc/gdm3/custom.conf.calendardock-bak`, and every change it makes is logged
+(`journalctl -t calendardock-autologin`).
+
+To leave GDM's auto-login settings to you, run the bootstrap with
+`CALENDARDOCK_NO_AUTOLOGIN=1` (for example
+`sudo CALENDARDOCK_NO_AUTOLOGIN=1 bash /tmp/cd-setup.sh`). Updates never
+install the guard on a kiosk that does not already have it.
+
+The app's service also waits (up to 120 seconds per attempt) for the desktop
+session's Wayland socket before starting Electron, so a kiosk stuck at the
+login screen shows a failed `ExecStartPre` in `systemctl status calendardock`
+instead of an Electron crash every few seconds.
+
+---
+
 ## Host firewall (optional)
 
 The bootstrap script leaves the host firewall alone unless you run it with
@@ -212,7 +238,10 @@ rather than left to a firewall to protect.
 The kiosk installs updates through the root helper `/usr/local/bin/calendardock-self-update`.
 Before it runs `dpkg -i`, the helper copies the downloaded package into a private
 root-owned directory and checks a detached OpenPGP signature over that copy with
-`gpgv`, using the keyring at:
+`gpgv`, using the keyring at the path below. The app downloads the package to
+`/var/lib/calendardock/spool/update.deb` (kiosks that have not re-run the
+bootstrap still use a private directory under `/tmp`, which the helper also
+accepts as a legacy fallback). The keyring:
 
 ```
 /etc/calendardock/update-keyring.gpg      # root:root, mode 0644, dir 0755
@@ -261,6 +290,11 @@ is normally piped from `curl` into `sudo bash`, the environment variable (or the
 `sudo install` line above) is the usual route.
 
 From the moment the file exists, that kiosk installs signed builds only.
+
+> **Remember to sign every release.** Once a keyring is installed, CI's
+> unsigned builds are never offered or installed on that kiosk. Each release
+> has to be signed with `scripts/sign-release.sh` (below) before kiosks will
+> take it.
 
 ### Sign each release
 
