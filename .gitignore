@@ -6,6 +6,7 @@
 # Build output
 out/
 dist/
+*.tsbuildinfo
 
 # Dependencies
 node_modules/
