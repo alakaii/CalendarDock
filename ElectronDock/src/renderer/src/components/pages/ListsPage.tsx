@@ -264,7 +264,7 @@ function LocalListsView() {
   const handleAddList = async () => {
     const name = newListDraft.trim()
     if (!name) return
-    const newL = await addList(name) as { id: string }
+    const newL = await addList(name)
     setSelectedId(newL.id)
     setNewListDraft('')
   }

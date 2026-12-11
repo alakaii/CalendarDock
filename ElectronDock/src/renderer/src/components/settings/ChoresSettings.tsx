@@ -21,7 +21,7 @@ export default function ChoresSettings() {
   const handleAddList = async () => {
     const name = draftName.trim()
     if (!name) return
-    const newAppList = await addList(name) as { id: string; name: string }
+    const newAppList = await addList(name)
     const updated: ChoresList[] = [...choresLists, { id: newAppList.id, name }]
     setChoresLists(updated)
     setDraftName('')
