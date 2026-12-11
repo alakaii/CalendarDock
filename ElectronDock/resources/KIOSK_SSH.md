@@ -160,6 +160,14 @@ scp <kiosk-user>@<kiosk>:~/.config/calendardock/eventlog.jsonl ./
 
 **Update refused: "no detached signature" or "signature does not verify"**: the kiosk has an update keyring (`/etc/calendardock/update-keyring.gpg`) and the release was published without a signature, or was signed with a key that is not in that keyring. A published release cannot be signed afterwards (releases are immutable), so push a new build and, on your own machine, run `bash scripts/sign-release.sh` from `ElectronDock`: it signs the new draft and publishes it. Then check again on the kiosk. For a wrong key, put the signing key into the kiosk's keyring (or sign the next build with a key that is in it). See **Signed updates** in [`KIOSK_SETUP.md`](KIOSK_SETUP.md).
 
+**Update refused: "no update keyring is installed"** (the helper exits with code 7, and Settings, Updates says updates are off): the kiosk has no `/etc/calendardock/update-keyring.gpg`, so it has nothing to check a package against and installs none. Copy your public keyring over and install it; updates work again straight away:
+
+```bash
+scp update-keyring.gpg <kiosk-user>@<kiosk>:/tmp/
+ssh -t <kiosk-user>@<kiosk> \
+  'sudo install -D -m 0644 /tmp/update-keyring.gpg /etc/calendardock/update-keyring.gpg && rm /tmp/update-keyring.gpg'
+```
+
 ## See also
 
 - [`KIOSK_SETUP.md`](KIOSK_SETUP.md): first-time setup, signed updates, cameras and Docker, the optional firewall

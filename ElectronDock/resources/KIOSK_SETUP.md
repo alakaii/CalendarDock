@@ -253,9 +253,22 @@ user cannot write, which is the point: the app only downloads bytes, the helper
 decides whether to trust them. The helper also checks that the package is named
 `calendardock` and refuses to move to an older version than the one installed.
 
-**Until a keyring is installed, updates are installed unverified.** The helper
-prints a warning on every update in that case and otherwise behaves exactly as
-before, so kiosks that predate this keep working.
+**A kiosk without a keyring installs no updates.** The helper refuses every
+package (exit code 7, "no update keyring installed") and the app does not offer
+any: **Settings → Updates** shows that the keyring is missing instead. Nothing
+else stops working, and installing the keyring (below) turns updates back on
+straight away; there is nothing to reinstall. There is deliberately no switch to
+skip the check, because the helper runs as root on behalf of the kiosk user and
+a switch that user could flip would undo it.
+
+Older builds installed unverified (with a warning) when the keyring was missing.
+The build that introduces the requirement is itself installed by the helper
+already on the kiosk, so a kiosk without a keyring still takes that one build
+and then refuses the next. Check each kiosk before it gets there:
+
+```bash
+ssh <kiosk-user>@<kiosk> 'ls -l /etc/calendardock/update-keyring.gpg'
+```
 
 ### One time: create the key on your own machine
 
@@ -289,16 +302,17 @@ ssh <kiosk-user>@<kiosk> \
 is normally piped from `curl` into `sudo bash`, the environment variable (or the
 `sudo install` line above) is the usual route.
 
-From the moment the file exists, that kiosk installs signed builds only.
+The keyring is what lets a kiosk update at all: with it, the kiosk installs
+builds signed by a key in it and nothing else; without it, no build. A
+bootstrap run without a keyring still sets the kiosk up and starts the app, and
+warns that updates stay off until the keyring is installed.
 
 > **Signing is the publish step.** A push to `main` only builds a **draft**
 > release; no kiosk can see a draft. Nothing reaches any kiosk until you run
 > `scripts/sign-release.sh` (below), which signs the draft and publishes it.
 > This is because the repo has GitHub's immutable releases turned on: once a
 > release is published, no asset (such as the signature) can be added to it,
-> so the signature has to go on while it is still a draft. Kiosks **without**
-> a keyring install whatever is published, so for them too this script is
-> what releases a build.
+> so the signature has to go on while it is still a draft.
 
 ### Sign and publish each build
 
@@ -328,8 +342,8 @@ build instead.
 
 ### What happens to unsigned releases
 
-Once a keyring is installed, the app will not offer a release that has no
-signature asset. With the draft flow above that only applies to old builds that
+The app will not offer a release that has no signature asset. With the draft
+flow above that only applies to old builds that
 were published unsigned: **Settings → Updates** then shows something like
 "Build 43 is published but not signed yet." and the daily auto-check does
 nothing, so the kiosk never loops on an install that would be refused. If an
@@ -356,9 +370,11 @@ keyring containing only the new key.
 The keyring is just a file. Generate a new key, export it, and replace
 `/etc/calendardock/update-keyring.gpg` over SSH with the `sudo install` line
 above, then push a new build and sign and publish it with the new key (a
-release that is already published cannot be re-signed). If SSH is unavailable, remove the
-keyring file on the kiosk to fall back to unverified updates temporarily, or
-install the `.deb` directly with `sudo dpkg -i`.
+release that is already published cannot be re-signed). Removing the keyring
+does not fall back to unverified updates: it turns updates off. To get a build
+onto a kiosk without a usable keyring, install the `.deb` directly at the kiosk
+or over SSH with `sudo dpkg -i` (see `KIOSK_SSH.md`), then install the new
+keyring.
 
 ---
 

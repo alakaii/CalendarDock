@@ -8,8 +8,8 @@
 # The rule has no wildcard because sudo-rs (the sudo on Ubuntu 25.10 and
 # later) rejects wildcards in command arguments.
 #
-# The app downloads the package (and, when the release carries one, a
-# detached signature at <path-to-deb>.sig) to that spool path, which lives
+# The app downloads the package and its detached signature (at
+# <path-to-deb>.sig) to that spool path, which lives
 # in a directory owned by the kiosk user. Kiosks that have not re-run the
 # bootstrap still download into a private directory under /tmp, so a
 # /tmp path is accepted too. This script runs as root, so it never trusts
@@ -24,15 +24,19 @@
 #   4  signature did not verify
 #   5  wrong package name, or a downgrade
 #   6  package larger than the accepted cap
+#   7  no update keyring installed
 
 set -uo pipefail
 
 DEB="${1:-}"
 
 # Trust anchor. Root-owned, mode 0644, in a root-owned 0755 directory, so the
-# kiosk user cannot add a key of its own. When this file is absent the kiosk
-# has not been given a key yet and updates install unverified (with a warning)
-# so that existing kiosks keep working.
+# kiosk user cannot add a key of its own. A package is installed only when its
+# detached signature verifies against a key in this file. When the file is
+# absent or empty there is nothing to verify against, so nothing is installed
+# (exit 7). There is deliberately no switch to skip the check: this script runs
+# as root on behalf of the kiosk user, and a switch that user could flip would
+# undo it.
 KEYRING="/etc/calendardock/update-keyring.gpg"
 
 # electron-builder derives the Debian package name from the "name" field in
@@ -109,6 +113,16 @@ esac
 # restart phase, so it must not verify or install again.
 if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ]; then
 
+  # No keyring, no install: without a trust anchor no package can be verified,
+  # whatever it is, so say so before touching anything.
+  if [ ! -f "$KEYRING" ] || [ ! -s "$KEYRING" ]; then
+    echo "ERROR: no update keyring is installed at $KEYRING, so this update" >&2
+    echo "       cannot be verified and will not be installed. Install the keyring" >&2
+    echo "       as described in the 'Signed updates' section of" >&2
+    echo "       ElectronDock/resources/KIOSK_SETUP.md in the project repository." >&2
+    exit 7
+  fi
+
   if [ ! -f "$DEB" ]; then
     echo "ERROR: missing or invalid .deb path: '$DEB'" >&2
     exit 1
@@ -144,23 +158,16 @@ if [ "${CALENDARDOCK_HELPER_REEXEC:-}" != "1" ]; then
     cat "$DEB.sig" > "$WORK/update.deb.sig" 2>/dev/null || true
   fi
 
-  if [ -f "$KEYRING" ]; then
-    echo "Verifying package signature..."
-    verify_deb_signature "$KEYRING" "$WORK/update.deb" "$WORK/update.deb.sig" "$WORK/gnupg"
-    VERIFY_RC=$?
-    if [ "$VERIFY_RC" -ne 0 ]; then
-      exit "$VERIFY_RC"
-    fi
-    echo "Signature OK."
-  else
-    echo "WARNING: $KEYRING is not present, so this update is being installed" >&2
-    echo "         without verifying who built it. To turn verification on, install" >&2
-    echo "         an update keyring: see the 'Signed updates' section of" >&2
-    echo "         ElectronDock/resources/KIOSK_SETUP.md in the project repository." >&2
+  echo "Verifying package signature..."
+  verify_deb_signature "$KEYRING" "$WORK/update.deb" "$WORK/update.deb.sig" "$WORK/gnupg"
+  VERIFY_RC=$?
+  if [ "$VERIFY_RC" -ne 0 ]; then
+    exit "$VERIFY_RC"
   fi
+  echo "Signature OK."
 
-  # Package identity and downgrade guard. Cheap, and useful even with no
-  # keyring installed, so it always runs.
+  # Package identity and downgrade guard. A good signature says who built the
+  # package, not that it is this app or newer than what is installed.
   PKG_FIELDS=$(dpkg-deb -f "$WORK/update.deb" Package Version 2>/dev/null)
   NEW_PKG=$(echo "$PKG_FIELDS" | awk -F': ' '/^Package:/ { print $2 }')
   NEW_VER=$(echo "$PKG_FIELDS" | awk -F': ' '/^Version:/ { print $2 }')

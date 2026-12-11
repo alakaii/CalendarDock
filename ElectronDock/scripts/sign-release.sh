@@ -32,8 +32,8 @@
 #     source at that commit. That is why the hash, size and commit are printed
 #     before signing: compare them against the CI run for the tag before saying
 #     yes. Signing a bad artifact signs it just as well as a good one.
-#   - Kiosks without a keyring install whatever is published, signed or not,
-#     so for them too nothing arrives until this script publishes it.
+#   - Kiosks without a keyring install nothing at all, signed or not, until
+#     the keyring is installed (see KIOSK_SETUP.md, "Signed updates").
 #
 # Requirements: gh (authenticated, with push access to the repo, which is what
 # lets it see drafts) and gpg. Set CALENDARDOCK_SIGNING_KEY to a key id or
@@ -272,4 +272,4 @@ if [ "$TAG_COMMIT" != "$COMMIT" ]; then
 fi
 
 echo "Done. $TAG is published and signed: $(release_field '.html_url')"
-echo "Kiosks with an update keyring will accept it, and kiosks without one will offer it too."
+echo "Kiosks with an update keyring will accept it. A kiosk without one installs no updates until its keyring is installed."
