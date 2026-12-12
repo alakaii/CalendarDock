@@ -252,6 +252,7 @@ sudo bash /tmp/cd-setup.sh
 
 `kiosk-bootstrap.sh` is idempotent. It auto-detects the autologin user, installs ffmpeg + the systemd service, downloads the latest `.deb` from GitHub Releases, fixes the chrome-sandbox SUID bit, and starts the app.
 It also installs a boot-time guard that re-enables GDM auto-login for the kiosk user if a gdm3 upgrade resets `/etc/gdm3/custom.conf` (opt out with `CALENDARDOCK_NO_AUTOLOGIN=1`).
+The bootstrap does not need the update keyring, but the kiosk does before it can update itself: run it with `CALENDARDOCK_UPDATE_KEYRING=/path/to/update-keyring.gpg`, or install the keyring afterwards (see **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md)). Until then the app runs normally and installs no updates.
 
 After bootstrap, copy your `.env` to the kiosk so OAuth flows work:
 
@@ -261,15 +262,15 @@ scp ElectronDock/.env <kiosk-user>@<kiosk>:~/.config/calendardock/credentials.en
 
 ### Ongoing updates
 
-Every push to `main` triggers `.github/workflows/build-release.yml`, which builds an `.amd64.deb` and attaches it to a **draft** GitHub Release named `v{version}-build.{run_number}`. A draft is invisible to kiosks. Nothing reaches any kiosk until the owner runs `ElectronDock/scripts/sign-release.sh`, which signs the `.deb`, uploads the signature to the draft and then publishes it (creating the tag). The signature has to go on before publishing because the repo uses GitHub's immutable releases: a published release cannot get new assets. Kiosks without an update keyring install whatever is published, so for them too this script is the publish step.
+Every push to `main` triggers `.github/workflows/build-release.yml`, which builds an `.amd64.deb` and attaches it to a **draft** GitHub Release named `v{version}-build.{run_number}`. A draft is invisible to kiosks. Nothing reaches any kiosk until the owner runs `ElectronDock/scripts/sign-release.sh`, which signs the `.deb`, uploads the signature to the draft and then publishes it (creating the tag). The signature has to go on before publishing because the repo uses GitHub's immutable releases: a published release cannot get new assets.
 
 On the kiosk, **Settings → Updates → Check Now → Install** does the rest:
 
-1. Downloads the latest `.deb` from GitHub Releases, plus its detached signature (`<deb>.sig`) when the release has one
+1. Downloads the newest signed `.deb` from GitHub Releases, plus its detached signature (`<deb>.sig`)
 2. Calls `sudo /usr/local/bin/calendardock-self-update <deb>` (allowed via a NOPASSWD sudoers rule scoped to that exact command + `/var/lib/calendardock/spool/update.deb`, the fixed path the app downloads to)
 3. The helper copies the package somewhere only root can write, verifies the signature with `gpgv` against `/etc/calendardock/update-keyring.gpg`, then runs `dpkg -i`, re-asserts chrome-sandbox SUID, kills any orphaned processes, and restarts the systemd service
 
-If that keyring is present, an unsigned build is refused (and the app won't offer it); if it isn't, updates install unverified with a warning. Releases are signed and published from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.
+The signature is required: an unsigned build, or one signed with a key that is not in the keyring, is refused (and the app won't offer an unsigned one). A kiosk with no keyring installs no updates at all; the helper exits with code 7 and **Settings → Updates** says why, until the keyring is installed. There is no switch to skip the check. Releases are signed and published from a dev machine with `ElectronDock/scripts/sign-release.sh`. See **Signed updates** in [`ElectronDock/resources/KIOSK_SETUP.md`](ElectronDock/resources/KIOSK_SETUP.md) for key creation, installing the keyring, and rotation.
 
 For day-to-day care of a kiosk over SSH (logs, restarts, settings from the terminal, rolling back to an earlier build), see [`ElectronDock/resources/KIOSK_SSH.md`](ElectronDock/resources/KIOSK_SSH.md).
 

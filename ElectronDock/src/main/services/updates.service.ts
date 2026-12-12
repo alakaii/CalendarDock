@@ -1,6 +1,6 @@
 import { app, BrowserWindow } from 'electron'
 import { spawn } from 'child_process'
-import { createWriteStream, existsSync, promises as fsp } from 'fs'
+import { createWriteStream, statSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { pipeline } from 'stream/promises'
@@ -25,13 +25,21 @@ const ASSET_NAME_RE = /^[A-Za-z0-9._+-]+\.deb$/
 const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024
 
 /**
- * Trust anchor for update signatures, owned by root. When it exists the root
- * helper refuses to install a package without a valid detached signature, so
- * the app must not offer a release that has none. The app itself never
- * verifies anything: the helper is the enforcement point, and this process
- * runs as the unprivileged kiosk user.
+ * Trust anchor for update signatures, owned by root. The root helper installs
+ * a package only when its detached signature verifies against this keyring,
+ * and refuses everything while the keyring is missing. So the app offers a
+ * release only when it carries a signature, and offers nothing at all on a
+ * kiosk without a keyring. The app itself never verifies anything: the helper
+ * is the enforcement point, and this process runs as the unprivileged kiosk
+ * user.
  */
 const KEYRING_PATH = '/etc/calendardock/update-keyring.gpg'
+
+/** Shown in Settings, Updates on a kiosk that has no update keyring. */
+const NO_KEYRING_REASON =
+  'Updates are off on this kiosk: no update keyring is installed ' +
+  `(${KEYRING_PATH}), so a downloaded build could not be verified. ` +
+  'Install the keyring as described under "Signed updates" in KIOSK_SETUP.md, then check again.'
 
 /** A detached signature is tiny; a huge one is not ours. */
 const MAX_SIGNATURE_BYTES = 64 * 1024
@@ -65,7 +73,10 @@ export type CheckResult = {
   hasUpdate:      boolean
   debUrl:         string | null
   publishedAt:    string | null
-  /** Set when releases-not-supported on this platform / dev mode */
+  /**
+   * Why nothing is offered: not a kiosk (other platform, dev mode), no update
+   * keyring installed, or the newest build is published without a signature.
+   */
   unavailableReason?: string
 }
 
@@ -148,12 +159,17 @@ function pickSignatureAsset(release: Release, debAsset: ReleaseAsset): ReleaseAs
 }
 
 /**
- * When the root helper's keyring is installed, it refuses to install an
- * unsigned package, so an unsigned release must never be offered: the
+ * Mirrors the root helper's own test (a regular, non-empty file). Without a
+ * keyring the helper refuses every package, so nothing may be offered: the
  * scheduled updater would otherwise retry a failing install every night.
  */
-function signatureRequired(): boolean {
-  return existsSync(KEYRING_PATH)
+function keyringInstalled(): boolean {
+  try {
+    const st = statSync(KEYRING_PATH)
+    return st.isFile() && st.size > 0
+  } catch {
+    return false
+  }
 }
 
 /** Redirects land on github.com itself or the objects CDN; nowhere else. */
@@ -263,24 +279,35 @@ async function resolveUpdate(currentVersion: string): Promise<{
   asset: ReleaseAsset | null
   signature: ReleaseAsset | null
 }> {
+  // No keyring: the helper would refuse whatever we downloaded, so don't look
+  // for a release at all and say why instead.
+  if (!keyringInstalled()) {
+    return {
+      result: {
+        currentVersion,
+        latestVersion: null,
+        hasUpdate: false,
+        debUrl: null,
+        publishedAt: null,
+        unavailableReason: NO_KEYRING_REASON,
+      },
+      asset: null,
+      signature: null,
+    }
+  }
+
   const candidates = await fetchReleaseCandidates()
   const newest = candidates[0]
-  const needsSignature = signatureRequired()
 
-  // With a keyring installed, only a signed release can actually be
-  // installed, so walk down to the highest build that carries a signature.
-  // A newer unsigned build must not hide a signed one that is still newer
-  // than what's running.
-  let release = newest
-  let newestIsUnsigned = false
-  if (needsSignature) {
-    const signed = candidates.find((r) => {
-      const deb = pickDebAsset(r)
-      return !!deb && !!pickSignatureAsset(r, deb)
-    })
-    newestIsUnsigned = signed !== newest
-    if (signed) release = signed
-  }
+  // Only a signed release can actually be installed, so walk down to the
+  // highest build that carries a signature. A newer unsigned build must not
+  // hide a signed one that is still newer than what's running.
+  const signed = candidates.find((r) => {
+    const deb = pickDebAsset(r)
+    return !!deb && !!pickSignatureAsset(r, deb)
+  })
+  const newestIsUnsigned = signed !== newest
+  const release = signed ?? newest
 
   const latestVersion = stripV(release.tag_name)
   const asset = pickDebAsset(release)
@@ -296,7 +323,7 @@ async function resolveUpdate(currentVersion: string): Promise<{
       ? latestVersion !== currentVersion
       : latestBuild !== null && latestBuild > currentBuild
 
-  const hasUpdate = !!asset && isNewer && (!needsSignature || !!signature)
+  const hasUpdate = !!asset && isNewer && !!signature
 
   const result: CheckResult = {
     currentVersion,
@@ -396,7 +423,7 @@ export const updatesService = {
     }
 
     const { result, asset, signature } = await resolveUpdate(app.getVersion())
-    if (!result.hasUpdate || !result.debUrl || !asset) {
+    if (!result.hasUpdate || !result.debUrl || !asset || !signature) {
       throw new Error(result.unavailableReason ?? 'No update available.')
     }
 
@@ -440,15 +467,13 @@ export const updatesService = {
       // root helper looks for. It's a few hundred bytes, so it reports no
       // progress of its own. The app doesn't check it: the helper does, as
       // root, against a keyring this process can't write.
-      if (signature) {
-        await downloadFile(
-          signature.browser_download_url,
-          `${debPath}.sig`,
-          typeof signature.size === 'number' && signature.size > 0 ? signature.size : null,
-          () => { /* no progress events for the signature */ },
-          MAX_SIGNATURE_BYTES
-        )
-      }
+      await downloadFile(
+        signature.browser_download_url,
+        `${debPath}.sig`,
+        typeof signature.size === 'number' && signature.size > 0 ? signature.size : null,
+        () => { /* no progress events for the signature */ },
+        MAX_SIGNATURE_BYTES
+      )
 
       emitProgress({ phase: 'installing' })
       await runHelper(debPath)

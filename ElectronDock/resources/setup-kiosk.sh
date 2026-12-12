@@ -144,11 +144,14 @@ else
 fi
 echo "    Self-update helper installed."
 
-# Update signing keyring. The helper verifies every package against
-# /etc/calendardock/update-keyring.gpg when that file exists. Drop an exported
-# public keyring next to this script, or point CALENDARDOCK_UPDATE_KEYRING at
-# one, to turn verification on. It can also be installed later with:
+# Update signing keyring. The helper installs an update only when its signature
+# verifies against /etc/calendardock/update-keyring.gpg, and refuses every
+# update while that file is missing. Drop an exported public keyring next to
+# this script, or point CALENDARDOCK_UPDATE_KEYRING at one. It can also be
+# installed later with:
 #   sudo install -D -m 0644 update-keyring.gpg /etc/calendardock/update-keyring.gpg
+# A missing keyring does not stop this setup: the kiosk still runs, it just
+# cannot update itself in the app until the keyring is there.
 install -d -o root -g root -m 0755 /etc/calendardock
 KEYRING_SRC=""
 if [ -n "${CALENDARDOCK_UPDATE_KEYRING:-}" ] && [ -r "${CALENDARDOCK_UPDATE_KEYRING}" ]; then
@@ -162,8 +165,10 @@ if [ -n "$KEYRING_SRC" ]; then
 elif [ -f /etc/calendardock/update-keyring.gpg ]; then
   echo "    Existing update keyring kept."
 else
-  echo "    No update keyring installed: updates will install unverified."
-  echo "    See the 'Signed updates' section of KIOSK_SETUP.md to enable verification."
+  echo "    WARNING: no update keyring installed. This kiosk will refuse every" >&2
+  echo "    in-app update until one is. Install it with:" >&2
+  echo "      sudo install -D -m 0644 update-keyring.gpg /etc/calendardock/update-keyring.gpg" >&2
+  echo "    See the 'Signed updates' section of KIOSK_SETUP.md." >&2
 fi
 
 # ── 3. Screensaver / DPMS ──────────────────────────────────────────────────────
