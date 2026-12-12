@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { AppSettings, ThemeMode, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, ArtMode, ArtScaleMode, SlideshowArea, MealsSource } from '../../../preload/types'
+import type { AppSettings, AppList, ThemeMode, SlideshowSettings, StandbyLayout, StandbyExitGesture, ChoresMode, ChoresList, ListsMode, ListsFilter, WyzeCamera, CalendarSwipeDirection, SidebarSlot, ArtMode, ArtScaleMode, SlideshowArea, MealsSource } from '../../../preload/types'
 
 interface SettingsState extends AppSettings {
   loadFromMain: () => Promise<void>
@@ -27,7 +27,7 @@ interface SettingsState extends AppSettings {
   setStandbyLayout: (l: StandbyLayout) => void
   setStandbyExitGesture: (g: StandbyExitGesture) => void
   // List mutations (optimistic)
-  addList: (name: string) => Promise<void>
+  addList: (name: string) => Promise<AppList>
   removeList: (listId: string) => void
   addItem: (listId: string, text: string) => Promise<void>
   toggleItem: (listId: string, itemId: string, checked: boolean) => void
@@ -357,6 +357,7 @@ export const useSettingsStore = create<SettingsState>((set) => ({
   addList: async (name) => {
     const newList = await window.api.lists.addList(name)
     set((s) => ({ lists: [...s.lists, newList] }))
+    return newList
   },
 
   removeList: (listId) => {
